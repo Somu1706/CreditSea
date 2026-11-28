@@ -1,0 +1,9 @@
+**/target
+.git
+.idea
+.vscode
+*.iml
+.env
+postman
+docs
+**/*.md

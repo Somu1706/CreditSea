@@ -1,0 +1,260 @@
+# CreditSea Lending Platform: the whole system on one machine.
+#
+#   ./start.sh   build, start, wait until every service is healthy, print URLs
+#   ./stop.sh    stop everything and delete volumes
+#
+# Network layout:
+#   edge     the BFF only: the single public entry point
+#   backend  every service, MySQL and Redis
+# Only the BFF port is published on all interfaces. Every other port is published on 127.0.0.1
+# purely so evaluators can call internal APIs and inspect MySQL/Redis from the host.
+#
+# Each container receives only the secrets it needs (no shared env_file).
+
+name: creditsea-lending
+
+x-java-service: &java-service
+  restart: unless-stopped
+  networks: [backend]
+  healthcheck: &java-healthcheck
+    interval: 5s
+    timeout: 3s
+    retries: 30
+    start_period: 20s
+
+services:
+
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+00:00
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      BFF_DB_USER: ${BFF_DB_USER}
+      BFF_DB_PASSWORD: ${BFF_DB_PASSWORD}
+      AUTH_DB_USER: ${AUTH_DB_USER}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD}
+      CUSTOMER_DB_USER: ${CUSTOMER_DB_USER}
+      CUSTOMER_DB_PASSWORD: ${CUSTOMER_DB_PASSWORD}
+      KYC_DB_USER: ${KYC_DB_USER}
+      KYC_DB_PASSWORD: ${KYC_DB_PASSWORD}
+      EVALUATOR_DB_USER: ${EVALUATOR_DB_USER}
+      EVALUATOR_DB_PASSWORD: ${EVALUATOR_DB_PASSWORD}
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./infra/mysql/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:${MYSQL_HOST_PORT:-3307}:3306"
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    # ACL users: each service may touch only its own key prefix and pub/sub channels.
+    # The default (password-less) user is disabled.
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --user
+      - default
+      - "off"
+      - --user
+      - bff
+      - "on"
+      - ">${BFF_REDIS_PASSWORD}"
+      - "~bff:*"
+      - "&bff:*"
+      - "+@all"
+      - "-@dangerous"
+      - "+info"             # needed by Spring's Redis health check
+      - --user
+      - auth
+      - "on"
+      - ">${AUTH_REDIS_PASSWORD}"
+      - "~auth:*"
+      - "&auth:*"
+      - "+@all"
+      - "-@dangerous"
+      - "+info"
+      - --user
+      - admin
+      - "on"
+      - ">${REDIS_ADMIN_PASSWORD}"
+      - "~*"
+      - "&*"
+      - "+@all"
+    environment:
+      REDIS_ADMIN_PASSWORD: ${REDIS_ADMIN_PASSWORD}
+    volumes:
+      - redis-data:/data
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6380}:6379"
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning --user admin --pass \"$$REDIS_ADMIN_PASSWORD\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  mock-sms-provider:
+    <<: *java-service
+    build: { context: ., target: mock-sms-provider }
+    image: creditsea/mock-sms-provider:local
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      SMS_API_KEY: ${SMS_API_KEY}
+    ports:
+      - "127.0.0.1:${MOCK_SMS_HOST_PORT:-8091}:8091"
+    healthcheck:
+      <<: *java-healthcheck
+      test: ["CMD", "curl", "-fsS", "http://localhost:8091/actuator/health/readiness"]
+
+  mock-cersai-registry:
+    <<: *java-service
+    build: { context: ., target: mock-cersai-registry }
+    image: creditsea/mock-cersai-registry:local
+    environment:
+      CERSAI_API_KEY: ${CERSAI_API_KEY}
+    ports:
+      - "127.0.0.1:${MOCK_CERSAI_HOST_PORT:-8092}:8092"
+    healthcheck:
+      <<: *java-healthcheck
+      test: ["CMD", "curl", "-fsS", "http://localhost:8092/actuator/health/readiness"]
+
+  auth-service:
+    <<: *java-service
+    build: { context: ., target: auth-service }
+    image: creditsea/auth-service:local
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      mock-sms-provider: { condition: service_healthy }
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      DB_HOST: mysql
+      DB_PORT: 3306
+      AUTH_DB_USER: ${AUTH_DB_USER}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      AUTH_REDIS_USER: auth
+      AUTH_REDIS_PASSWORD: ${AUTH_REDIS_PASSWORD}
+      SVC_SECRET_AUTH: ${SVC_SECRET_AUTH}
+      SVC_SECRET_BFF: ${SVC_SECRET_BFF}
+      SVC_SECRET_CUSTOMER: ${SVC_SECRET_CUSTOMER}
+      SVC_SECRET_EVALUATOR: ${SVC_SECRET_EVALUATOR}
+      AUTH_ENC_KEY_V1: ${AUTH_ENC_KEY_V1}
+      AUTH_BLIND_INDEX_KEY: ${AUTH_BLIND_INDEX_KEY}
+      AUTH_OTP_PEPPER: ${AUTH_OTP_PEPPER}
+      AUTH_JWT_PRIVATE_KEY: ${AUTH_JWT_PRIVATE_KEY:-}
+      SMS_PROVIDER_URL: http://mock-sms-provider:8091
+      SMS_API_KEY: ${SMS_API_KEY}
+    ports:
+      - "127.0.0.1:${AUTH_HOST_PORT:-8081}:8081"
+    healthcheck:
+      <<: *java-healthcheck
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/actuator/health/readiness"]
+
+  customer-service:
+    <<: *java-service
+    build: { context: ., target: customer-service }
+    image: creditsea/customer-service:local
+    depends_on:
+      mysql: { condition: service_healthy }
+      auth-service: { condition: service_healthy }
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      DB_HOST: mysql
+      DB_PORT: 3306
+      CUSTOMER_DB_USER: ${CUSTOMER_DB_USER}
+      CUSTOMER_DB_PASSWORD: ${CUSTOMER_DB_PASSWORD}
+      SVC_SECRET_CUSTOMER: ${SVC_SECRET_CUSTOMER}
+      SVC_SECRET_BFF: ${SVC_SECRET_BFF}
+      SVC_SECRET_KYC: ${SVC_SECRET_KYC}
+      SVC_SECRET_EVALUATOR: ${SVC_SECRET_EVALUATOR}
+      CUSTOMER_ENC_KEY_V1: ${CUSTOMER_ENC_KEY_V1}
+      CUSTOMER_BLIND_INDEX_KEY: ${CUSTOMER_BLIND_INDEX_KEY}
+      AUTH_SERVICE_URL: http://auth-service:8081
+    ports:
+      - "127.0.0.1:${CUSTOMER_HOST_PORT:-8082}:8082"
+    healthcheck:
+      <<: *java-healthcheck
+      test: ["CMD", "curl", "-fsS", "http://localhost:8082/actuator/health/readiness"]
+
+  kyc-service:
+    <<: *java-service
+    build: { context: ., target: kyc-service }
+    image: creditsea/kyc-service:local
+    depends_on:
+      mysql: { condition: service_healthy }
+      customer-service: { condition: service_healthy }
+      mock-cersai-registry: { condition: service_healthy }
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      DB_HOST: mysql
+      DB_PORT: 3306
+      KYC_DB_USER: ${KYC_DB_USER}
+      KYC_DB_PASSWORD: ${KYC_DB_PASSWORD}
+      SVC_SECRET_KYC: ${SVC_SECRET_KYC}
+      SVC_SECRET_BFF: ${SVC_SECRET_BFF}
+      SVC_SECRET_EVALUATOR: ${SVC_SECRET_EVALUATOR}
+      KYC_ENC_KEY_V1: ${KYC_ENC_KEY_V1}
+      KYC_BLIND_INDEX_KEY: ${KYC_BLIND_INDEX_KEY}
+      CUSTOMER_SERVICE_URL: http://customer-service:8082
+      CERSAI_URL: http://mock-cersai-registry:8092
+      CERSAI_API_KEY: ${CERSAI_API_KEY}
+    ports:
+      - "127.0.0.1:${KYC_HOST_PORT:-8083}:8083"
+    healthcheck:
+      <<: *java-healthcheck
+      test: ["CMD", "curl", "-fsS", "http://localhost:8083/actuator/health/readiness"]
+
+  bff-service:
+    <<: *java-service
+    build: { context: ., target: bff-service }
+    image: creditsea/bff-service:local
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      auth-service: { condition: service_healthy }
+      customer-service: { condition: service_healthy }
+      kyc-service: { condition: service_healthy }
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      DB_HOST: mysql
+      DB_PORT: 3306
+      BFF_DB_USER: ${BFF_DB_USER}
+      BFF_DB_PASSWORD: ${BFF_DB_PASSWORD}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      BFF_REDIS_USER: bff
+      BFF_REDIS_PASSWORD: ${BFF_REDIS_PASSWORD}
+      SVC_SECRET_BFF: ${SVC_SECRET_BFF}
+      SVC_SECRET_EVALUATOR: ${SVC_SECRET_EVALUATOR}
+      AUTH_SERVICE_URL: http://auth-service:8081
+      CUSTOMER_SERVICE_URL: http://customer-service:8082
+      KYC_SERVICE_URL: http://kyc-service:8083
+    ports:
+      - "${BFF_HOST_PORT:-8080}:8080"     # the only port open on all interfaces
+    networks: [edge, backend]
+    healthcheck:
+      <<: *java-healthcheck
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health/readiness"]
+
+networks:
+  edge: {}
+  backend: {}
+
+volumes:
+  mysql-data: {}
+  redis-data: {}

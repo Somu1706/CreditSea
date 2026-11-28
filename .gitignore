@@ -1,0 +1,12 @@
+# Build output
+target/
+
+# Local secrets: copy .env.example to .env (start.sh does this for you)
+.env
+
+# IDEs and OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+postman/results/
