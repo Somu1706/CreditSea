@@ -1,0 +1,4 @@
+com.creditsea.lending.commons.autoconfigure.PlatformWebAutoConfiguration
+com.creditsea.lending.commons.autoconfigure.PlatformSecurityAutoConfiguration
+com.creditsea.lending.commons.autoconfigure.PlatformCryptoAutoConfiguration
+com.creditsea.lending.commons.autoconfigure.PlatformHttpClientAutoConfiguration

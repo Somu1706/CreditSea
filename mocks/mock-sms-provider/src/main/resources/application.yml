@@ -1,0 +1,31 @@
+# Mock SMS gateway (stands in for an external provider).
+spring:
+  application:
+    name: mock-sms-provider
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: ${PORT:8091}
+  error:
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+logging:
+  structured:
+    format:
+      console: ecs
+
+mock:
+  sms:
+    api-key: ${SMS_API_KEY}   # what the "real" provider would issue to Auth Service

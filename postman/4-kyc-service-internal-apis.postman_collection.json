@@ -1,0 +1,635 @@
+{
+  "info": {
+    "_postman_id": "882b34ee-b158-5ea0-af93-48669fa7d889",
+    "name": "4. CreditSea \u2014 KYC Service Internal APIs",
+    "description": "Direct calls to the KYC Service (port 8083, bound to localhost). Setup signs a user in and registers a customer through the other services' internal APIs; the CKYC workflow then runs against the mock CERSAI registry.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Setup: a registered customer",
+      "item": [
+        {
+          "name": "Setup \u2014 initiate (mobile OTP)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/initiate",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"authType\": \"MOBILE_OTP\",\n  \"mobile\": \"{{mobile}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// A fresh 10-digit mobile per run, so collections can be re-run without hitting limits.",
+                  "pm.environment.set('mobile', '9' + String(Math.floor(100000000 + Math.random() * 899999999)));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.environment.set('challengeId', pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Setup \u2014 read OTP from mock SMS inbox",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{smsMockUrl}}/dev/messages/latest?mobile={{mobile}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.environment.set('otp', pm.response.json().otp);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Setup \u2014 verify",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/verify",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"authType\": \"MOBILE_OTP\",\n  \"mobile\": \"{{mobile}}\",\n  \"challengeId\": \"{{challengeId}}\",\n  \"otp\": \"{{otp}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json();",
+                  "pm.environment.set('accessToken', d.accessToken);",
+                  "pm.environment.set('refreshToken', d.refreshToken);",
+                  "pm.environment.set('userId', d.userId);",
+                  "pm.environment.set('sessionId', d.sessionId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Setup \u2014 register customer",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "X-User-Id",
+                "value": "{{userId}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Rahul Kumar Verma\",\n  \"dateOfBirth\": \"1990-05-15\",\n  \"gender\": \"MALE\",\n  \"email\": \"{{email}}\",\n  \"pan\": \"{{pan}}\",\n  \"currentAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"district\": \"Bengaluru Urban\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// unique PAN",
+                  "// Mock CERSAI picks its behaviour from the 6th PAN character; the rest is random so the PAN is unique.",
+                  "(function () {",
+                  "  const L = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', r = () => L[Math.floor(Math.random() * 26)];",
+                  "  pm.environment.set('pan', r() + r() + r() + 'P' + r() + '1' + String(Math.floor(100 + Math.random() * 900)) + r());",
+                  "})();",
+                  "pm.environment.set('email', 'postman+' + Date.now() + Math.floor(Math.random() * 1000) + '@example.com');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "pm.environment.set('customerId', pm.response.json().customerId);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "CKYC workflow",
+      "item": [
+        {
+          "name": "Initiate CKYC",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "X-Customer-Id",
+                "value": "{{customerId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{kycUrl}}/internal/kyc/ckyc/initiate",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 202', () => pm.response.to.have.status(202));",
+                  "pm.environment.set('kycRequestId', pm.response.json().kycRequestId);",
+                  "pm.collectionVariables.set('polls', 0);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Initiate again while running",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "X-Customer-Id",
+                "value": "{{customerId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{kycUrl}}/internal/kyc/ckyc/initiate",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "One active attempt per customer (enforced by a unique index on a generated column)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('in progress (409) or already verified (409)', () => pm.expect(pm.response.code).to.eql(409));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Poll the KYC request",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              }
+            ],
+            "url": "{{kycUrl}}/internal/kyc/requests/{{kycRequestId}}",
+            "description": "Repeats itself once a second until the attempt is final."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const b = pm.response.json();",
+                  "const status = b.status;",
+                  "const polls = Number(pm.collectionVariables.get('polls') || 0) + 1;",
+                  "if (!['VERIFIED', 'REJECTED', 'FAILED'].includes(status) && polls < 40) {",
+                  "  pm.collectionVariables.set('polls', polls);",
+                  "  console.log('KYC still ' + status + ', polling again (' + polls + ')');",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "  setTimeout(() => {}, 1000);",
+                  "} else {",
+                  "  pm.collectionVariables.set('polls', 0);",
+                  "  pm.test('KYC attempt reached a final state', () => pm.expect(['VERIFIED', 'REJECTED', 'FAILED']).to.include(status));",
+                  "  pm.test('VERIFIED with full step trail', () => {",
+                  "    pm.expect(status).to.eql('VERIFIED');",
+                  "    pm.expect(b.steps.map(s => s.name)).to.eql(['SEARCH', 'DOWNLOAD', 'MATCH', 'DECIDE']);",
+                  "    pm.expect(b.referenceNumber).to.match(/^X+\\d{4}$/);",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Latest result for the customer",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              }
+            ],
+            "url": "{{kycUrl}}/internal/kyc/customers/{{customerId}}/latest"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('effective VERIFIED', () => pm.expect(pm.response.json().effectiveStatus).to.eql('VERIFIED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "All attempts of the customer",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              }
+            ],
+            "url": "{{kycUrl}}/internal/kyc/customers/{{customerId}}/requests"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('one attempt', () => pm.expect(pm.response.json().length).to.eql(1));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Customer status was updated through the outbox",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers/{{customerId}}",
+            "description": "The outbox relay delivers within about a second; re-checked for up to 10 seconds."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const tries = Number(pm.collectionVariables.get('statusChecks') || 0) + 1;",
+                  "if (!(pm.response.json().status === 'KYC_VERIFIED') && tries < 10) {",
+                  "  pm.collectionVariables.set('statusChecks', tries);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "  setTimeout(() => {}, 1000);",
+                  "} else {",
+                  "  pm.collectionVariables.set('statusChecks', 0);",
+                  "  const d = pm.response.json();",
+                  "  pm.test('KYC_VERIFIED', () => pm.expect(d.status).to.eql('KYC_VERIFIED'));",
+                  "  pm.test('KYC address stored', () => pm.expect(d.addresses.some(a => a.type === 'KYC' && a.kycRequestId === pm.environment.get('kycRequestId'))).to.be.true);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Initiate after verification",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "X-Customer-Id",
+                "value": "{{customerId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{kycUrl}}/internal/kyc/ckyc/initiate",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 409', () => pm.response.to.have.status(409));",
+                  "pm.test('problem code is KYC_ALREADY_VERIFIED', () => pm.expect(pm.response.json().code).to.eql('KYC_ALREADY_VERIFIED'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Errors and access control",
+      "item": [
+        {
+          "name": "Unsupported KYC type",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "X-Customer-Id",
+                "value": "{{customerId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{kycUrl}}/internal/kyc/video/initiate",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Workflows are pluggable (KycWorkflow strategy + kyc_provider_config); only CKYC is implemented."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                  "pm.test('problem code is KYC_TYPE_NOT_SUPPORTED', () => pm.expect(pm.response.json().code).to.eql('KYC_TYPE_NOT_SUPPORTED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Unknown request",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              }
+            ],
+            "url": "{{kycUrl}}/internal/kyc/requests/00000000-0000-7000-8000-000000000000"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', () => pm.response.to.have.status(404));",
+                  "pm.test('problem code is KYC_REQUEST_NOT_FOUND', () => pm.expect(pm.response.json().code).to.eql('KYC_REQUEST_NOT_FOUND'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "No KYC yet for a customer",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              }
+            ],
+            "url": "{{kycUrl}}/internal/kyc/customers/00000000-0000-7000-8000-000000000000/latest"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', () => pm.response.to.have.status(404));",
+                  "pm.test('problem code is KYC_NOT_FOUND', () => pm.expect(pm.response.json().code).to.eql('KYC_NOT_FOUND'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "No service token",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{kycUrl}}/internal/kyc/requests/{{kycRequestId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                  "pm.test('problem code is UNAUTHENTICATED_SERVICE', () => pm.expect(pm.response.json().code).to.eql('UNAUTHENTICATED_SERVICE'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Token addressed to another service",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{wrongAudienceServiceToken}}"
+              }
+            ],
+            "url": "{{kycUrl}}/internal/kyc/requests/{{kycRequestId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                  "pm.test('problem code is UNAUTHENTICATED_SERVICE', () => pm.expect(pm.response.json().code).to.eql('UNAUTHENTICATED_SERVICE'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Mints a short-lived service token (HS256) as the \"evaluator\" client, so internal APIs can be",
+          "// called directly. The audience is the service the request goes to. Dev profile only.",
+          "(function () {",
+          "  const CryptoJS = require('crypto-js');",
+          "  const b64url = (words) => CryptoJS.enc.Base64.stringify(words).replace(/=+$/, '').replace(/\\+/g, '-').replace(/\\//g, '_');",
+          "  const enc = (obj) => b64url(CryptoJS.enc.Utf8.parse(JSON.stringify(obj)));",
+          "  const url = pm.variables.replaceIn(pm.request.url.toString());",
+          "  const aud = url.startsWith(pm.variables.get('authUrl')) ? 'auth-service'",
+          "    : url.startsWith(pm.variables.get('customerUrl')) ? 'customer-service'",
+          "    : url.startsWith(pm.variables.get('kycUrl')) ? 'kyc-service' : 'bff';",
+          "  const now = Math.floor(Date.now() / 1000);",
+          "  const sign = (secret, audience) => {",
+          "    const unsigned = enc({ alg: 'HS256', typ: 'JWT' }) + '.' + enc({ iss: 'evaluator', aud: audience, iat: now, exp: now + 60, jti: pm.variables.replaceIn('{{$guid}}') });",
+          "    return unsigned + '.' + b64url(CryptoJS.HmacSHA256(unsigned, secret));",
+          "  };",
+          "  const secret = pm.variables.get('evaluatorSecret');",
+          "  pm.variables.set('serviceToken', sign(secret, aud));",
+          "  pm.variables.set('forgedServiceToken', sign('not-the-real-secret-but-32-bytes-long!!', aud));",
+          "  pm.variables.set('wrongAudienceServiceToken', sign(secret, aud === 'kyc-service' ? 'auth-service' : 'kyc-service'));",
+          "})();"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Every BFF response uses the same envelope.",
+          "if (pm.request.url.toString().indexOf('/v1/') >= 0 && (pm.response.headers.get('Content-Type') || '').indexOf('json') >= 0) {",
+          "  pm.test('response uses the standard envelope', () => {",
+          "    const b = pm.response.json();",
+          "    pm.expect(b).to.have.property('success');",
+          "    pm.expect(b).to.have.property('meta');",
+          "    pm.expect(b.meta.requestId).to.be.a('string');",
+          "  });",
+          "}"
+        ]
+      }
+    }
+  ]
+}

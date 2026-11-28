@@ -1,0 +1,32 @@
+# Mock CERSAI CKYC registry (stands in for an external provider).
+spring:
+  application:
+    name: mock-cersai-registry
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: ${PORT:8092}
+  error:
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+logging:
+  structured:
+    format:
+      console: ecs
+
+mock:
+  cersai:
+    api-key: ${CERSAI_API_KEY}
+    timeout-scenario-delay: 10s   # longer than KYC Service's read timeout, to exercise retries

@@ -1,0 +1,775 @@
+{
+  "info": {
+    "_postman_id": "b3cc8fa7-5eeb-52fc-b504-dd853767ca11",
+    "name": "2. CreditSea \u2014 Auth Service Internal APIs",
+    "description": "Direct calls to the Auth Service (port 8081, bound to localhost). Internal APIs need a service token; the collection pre-request script mints one as the `evaluator` client (dev profile only) from `evaluatorSecret` in the environment.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Sign-in",
+      "item": [
+        {
+          "name": "Sign-in \u2014 initiate (mobile OTP)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/initiate",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"authType\": \"MOBILE_OTP\",\n  \"mobile\": \"{{mobile}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// A fresh 10-digit mobile per run, so collections can be re-run without hitting limits.",
+                  "pm.environment.set('mobile', '9' + String(Math.floor(100000000 + Math.random() * 899999999)));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.environment.set('challengeId', pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sign-in \u2014 read OTP from mock SMS inbox",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{smsMockUrl}}/dev/messages/latest?mobile={{mobile}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.environment.set('otp', pm.response.json().otp);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sign-in \u2014 verify",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/verify",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"authType\": \"MOBILE_OTP\",\n  \"mobile\": \"{{mobile}}\",\n  \"challengeId\": \"{{challengeId}}\",\n  \"otp\": \"{{otp}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json();",
+                  "pm.environment.set('accessToken', d.accessToken);",
+                  "pm.environment.set('refreshToken', d.refreshToken);",
+                  "pm.environment.set('userId', d.userId);",
+                  "pm.environment.set('sessionId', d.sessionId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Introspect the access token",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/introspect",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{accessToken}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Used by the BFF to honour logout and revocation before a token expires."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json();",
+                  "pm.test('active and bound to the session', () => { pm.expect(d.active).to.be.true; pm.expect(d.sessionId).to.eql(pm.environment.get('sessionId')); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Verified identities of the user",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/users/{{userId}}/identities",
+            "description": "Called by Customer Service to copy the verified mobile into the profile."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('mobile identity', () => pm.expect(pm.response.json()[0].identityType).to.eql('MOBILE'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Public key set (JWKS)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{authUrl}}/.well-known/jwks.json"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('public RSA key only', () => { const k = pm.response.json().keys[0]; pm.expect(k.kty).to.eql('RSA'); pm.expect(k).to.not.have.property('d'); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Refresh and revocation",
+      "item": [
+        {
+          "name": "Refresh (rotation)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/refresh",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{refreshToken}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('usedRefreshToken', pm.environment.get('refreshToken'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json();",
+                  "pm.environment.set('accessToken', d.accessToken);",
+                  "pm.environment.set('refreshToken', d.refreshToken);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reuse of a rotated refresh token",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/refresh",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{usedRefreshToken}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "A used refresh token showing up again means it was copied: the whole session is revoked."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                  "pm.test('problem code is REFRESH_TOKEN_REUSED', () => pm.expect(pm.response.json().code).to.eql('REFRESH_TOKEN_REUSED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Session is revoked after reuse",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/introspect",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{accessToken}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('inactive', () => pm.expect(pm.response.json().active).to.be.false);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sign in again \u2014 initiate (mobile OTP)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/initiate",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"authType\": \"MOBILE_OTP\",\n  \"mobile\": \"{{mobile}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// A fresh 10-digit mobile per run, so collections can be re-run without hitting limits.",
+                  "pm.environment.set('mobile', '9' + String(Math.floor(100000000 + Math.random() * 899999999)));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.environment.set('challengeId', pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sign in again \u2014 read OTP from mock SMS inbox",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{smsMockUrl}}/dev/messages/latest?mobile={{mobile}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.environment.set('otp', pm.response.json().otp);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sign in again \u2014 verify",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/verify",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"authType\": \"MOBILE_OTP\",\n  \"mobile\": \"{{mobile}}\",\n  \"challengeId\": \"{{challengeId}}\",\n  \"otp\": \"{{otp}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json();",
+                  "pm.environment.set('accessToken', d.accessToken);",
+                  "pm.environment.set('refreshToken', d.refreshToken);",
+                  "pm.environment.set('userId', d.userId);",
+                  "pm.environment.set('sessionId', d.sessionId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "X-User-Id",
+                "value": "{{userId}}"
+              },
+              {
+                "key": "X-Session-Id",
+                "value": "{{sessionId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/logout",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"allSessions\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('one session revoked', () => pm.expect(pm.response.json().sessionsRevoked).to.eql(1));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Introspect after logout",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/introspect",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{accessToken}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('inactive', () => pm.expect(pm.response.json().active).to.be.false);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Validation and access control",
+      "item": [
+        {
+          "name": "Unsupported authentication method",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/initiate",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"authType\": \"EMAIL_OTP\",\n  \"email\": \"someone@example.com\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Methods are pluggable (AuthMethod strategy + auth_method_config); EMAIL_OTP is not implemented."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+                  "pm.test('problem code is AUTH_METHOD_NOT_SUPPORTED', () => pm.expect(pm.response.json().code).to.eql('AUTH_METHOD_NOT_SUPPORTED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Invalid mobile number",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/initiate",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"authType\": \"MOBILE_OTP\",\n  \"mobile\": \"12345\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                  "pm.test('problem code is VALIDATION_FAILED', () => pm.expect(pm.response.json().code).to.eql('VALIDATION_FAILED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "No service token",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/introspect",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"x\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                  "pm.test('problem code is UNAUTHENTICATED_SERVICE', () => pm.expect(pm.response.json().code).to.eql('UNAUTHENTICATED_SERVICE'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Forged service token",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{forgedServiceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/introspect",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"x\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                  "pm.test('problem code is UNAUTHENTICATED_SERVICE', () => pm.expect(pm.response.json().code).to.eql('UNAUTHENTICATED_SERVICE'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Token addressed to another service",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{wrongAudienceServiceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/introspect",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"x\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                  "pm.test('problem code is UNAUTHENTICATED_SERVICE', () => pm.expect(pm.response.json().code).to.eql('UNAUTHENTICATED_SERVICE'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Mints a short-lived service token (HS256) as the \"evaluator\" client, so internal APIs can be",
+          "// called directly. The audience is the service the request goes to. Dev profile only.",
+          "(function () {",
+          "  const CryptoJS = require('crypto-js');",
+          "  const b64url = (words) => CryptoJS.enc.Base64.stringify(words).replace(/=+$/, '').replace(/\\+/g, '-').replace(/\\//g, '_');",
+          "  const enc = (obj) => b64url(CryptoJS.enc.Utf8.parse(JSON.stringify(obj)));",
+          "  const url = pm.variables.replaceIn(pm.request.url.toString());",
+          "  const aud = url.startsWith(pm.variables.get('authUrl')) ? 'auth-service'",
+          "    : url.startsWith(pm.variables.get('customerUrl')) ? 'customer-service'",
+          "    : url.startsWith(pm.variables.get('kycUrl')) ? 'kyc-service' : 'bff';",
+          "  const now = Math.floor(Date.now() / 1000);",
+          "  const sign = (secret, audience) => {",
+          "    const unsigned = enc({ alg: 'HS256', typ: 'JWT' }) + '.' + enc({ iss: 'evaluator', aud: audience, iat: now, exp: now + 60, jti: pm.variables.replaceIn('{{$guid}}') });",
+          "    return unsigned + '.' + b64url(CryptoJS.HmacSHA256(unsigned, secret));",
+          "  };",
+          "  const secret = pm.variables.get('evaluatorSecret');",
+          "  pm.variables.set('serviceToken', sign(secret, aud));",
+          "  pm.variables.set('forgedServiceToken', sign('not-the-real-secret-but-32-bytes-long!!', aud));",
+          "  pm.variables.set('wrongAudienceServiceToken', sign(secret, aud === 'kyc-service' ? 'auth-service' : 'kyc-service'));",
+          "})();"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Every BFF response uses the same envelope.",
+          "if (pm.request.url.toString().indexOf('/v1/') >= 0 && (pm.response.headers.get('Content-Type') || '').indexOf('json') >= 0) {",
+          "  pm.test('response uses the standard envelope', () => {",
+          "    const b = pm.response.json();",
+          "    pm.expect(b).to.have.property('success');",
+          "    pm.expect(b).to.have.property('meta');",
+          "    pm.expect(b.meta.requestId).to.be.a('string');",
+          "  });",
+          "}"
+        ]
+      }
+    }
+  ]
+}

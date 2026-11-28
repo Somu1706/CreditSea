@@ -1,0 +1,962 @@
+{
+  "info": {
+    "_postman_id": "6a208ce4-23a9-55d2-b02c-a570e8e5dc40",
+    "name": "3. CreditSea \u2014 Customer Service Internal APIs",
+    "description": "Direct calls to the Customer Service (port 8082, bound to localhost). The setup folder signs a user in through the Auth Service's internal API, because a borrower profile needs a verified mobile.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Setup: a signed-in user",
+      "item": [
+        {
+          "name": "Setup \u2014 initiate (mobile OTP)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/initiate",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"authType\": \"MOBILE_OTP\",\n  \"mobile\": \"{{mobile}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// A fresh 10-digit mobile per run, so collections can be re-run without hitting limits.",
+                  "pm.environment.set('mobile', '9' + String(Math.floor(100000000 + Math.random() * 899999999)));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.environment.set('challengeId', pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Setup \u2014 read OTP from mock SMS inbox",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{smsMockUrl}}/dev/messages/latest?mobile={{mobile}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.environment.set('otp', pm.response.json().otp);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Setup \u2014 verify",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{authUrl}}/internal/auth/verify",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"authType\": \"MOBILE_OTP\",\n  \"mobile\": \"{{mobile}}\",\n  \"challengeId\": \"{{challengeId}}\",\n  \"otp\": \"{{otp}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json();",
+                  "pm.environment.set('accessToken', d.accessToken);",
+                  "pm.environment.set('refreshToken', d.refreshToken);",
+                  "pm.environment.set('userId', d.userId);",
+                  "pm.environment.set('sessionId', d.sessionId);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Registration",
+      "item": [
+        {
+          "name": "Register",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "X-User-Id",
+                "value": "{{userId}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Rahul Kumar Verma\",\n  \"dateOfBirth\": \"1990-05-15\",\n  \"gender\": \"MALE\",\n  \"email\": \"{{email}}\",\n  \"pan\": \"{{pan}}\",\n  \"currentAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"district\": \"Bengaluru Urban\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// unique PAN",
+                  "// Mock CERSAI picks its behaviour from the 6th PAN character; the rest is random so the PAN is unique.",
+                  "(function () {",
+                  "  const L = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', r = () => L[Math.floor(Math.random() * 26)];",
+                  "  pm.environment.set('pan', r() + r() + r() + 'P' + r() + '1' + String(Math.floor(100 + Math.random() * 900)) + r());",
+                  "})();",
+                  "pm.environment.set('email', 'postman+' + Date.now() + Math.floor(Math.random() * 1000) + '@example.com');",
+                  "pm.collectionVariables.set('idempotencyKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const d = pm.response.json();",
+                  "pm.test('mobile copied from the verified identity', () => pm.expect(d.mobile).to.match(/^X{6}\\d{4}$/));",
+                  "pm.environment.set('customerId', d.customerId);",
+                  "pm.environment.set('etag', pm.response.headers.get('ETag'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Retry with the same Idempotency-Key",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "X-User-Id",
+                "value": "{{userId}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Rahul Kumar Verma\",\n  \"dateOfBirth\": \"1990-05-15\",\n  \"gender\": \"MALE\",\n  \"email\": \"{{email}}\",\n  \"pan\": \"{{pan}}\",\n  \"currentAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"district\": \"Bengaluru Urban\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "A client retry after a lost response returns the original result instead of an error."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('original result replayed', () => {",
+                  "  pm.expect([200, 201]).to.include(pm.response.code);",
+                  "  pm.expect(pm.response.json().customerId).to.eql(pm.environment.get('customerId'));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Same key, different body",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "X-User-Id",
+                "value": "{{userId}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Different Name\",\n  \"dateOfBirth\": \"1990-05-15\",\n  \"gender\": \"MALE\",\n  \"email\": \"{{email}}\",\n  \"pan\": \"{{pan}}\",\n  \"currentAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"district\": \"Bengaluru Urban\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                  "pm.test('problem code is IDEMPOTENCY_KEY_REUSED', () => pm.expect(pm.response.json().code).to.eql('IDEMPOTENCY_KEY_REUSED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Duplicate registration",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "X-User-Id",
+                "value": "{{userId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Rahul Kumar Verma\",\n  \"dateOfBirth\": \"1990-05-15\",\n  \"gender\": \"MALE\",\n  \"email\": \"{{email}}\",\n  \"pan\": \"{{pan2}}\",\n  \"currentAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"district\": \"Bengaluru Urban\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// another PAN",
+                  "// Mock CERSAI picks its behaviour from the 6th PAN character; the rest is random so the PAN is unique.",
+                  "(function () {",
+                  "  const L = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', r = () => L[Math.floor(Math.random() * 26)];",
+                  "  pm.environment.set('pan2', r() + r() + r() + 'P' + r() + '1' + String(Math.floor(100 + Math.random() * 900)) + r());",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 409', () => pm.response.to.have.status(409));",
+                  "pm.test('problem code is CUSTOMER_ALREADY_EXISTS', () => pm.expect(pm.response.json().code).to.eql('CUSTOMER_ALREADY_EXISTS'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Invalid PAN and DOB",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "X-User-Id",
+                "value": "{{userId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Rahul Kumar Verma\",\n  \"dateOfBirth\": \"2099-01-01\",\n  \"gender\": \"MALE\",\n  \"email\": \"{{email}}\",\n  \"pan\": \"{{badPan}}\",\n  \"currentAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"district\": \"Bengaluru Urban\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('badPan', 'AB1');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                  "pm.test('problem code is VALIDATION_FAILED', () => pm.expect(pm.response.json().code).to.eql('VALIDATION_FAILED'));",
+                  "pm.test('both fields reported', () => { const f = pm.response.json().errors.map(e => e.field); pm.expect(f).to.include('pan'); pm.expect(f).to.include('dateOfBirth'); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Reads",
+      "item": [
+        {
+          "name": "Get customer",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers/{{customerId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('PAN masked', () => pm.expect(pm.response.json().pan).to.match(/^X{5}\\d{4}X$/));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Find by user",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers/by-user/{{userId}}",
+            "description": "Used by the BFF to resolve the caller's customer id and status."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('status REGISTERED', () => pm.expect(pm.response.json().status).to.eql('REGISTERED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Unknown customer",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers/00000000-0000-7000-8000-000000000000"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', () => pm.response.to.have.status(404));",
+                  "pm.test('problem code is CUSTOMER_NOT_FOUND', () => pm.expect(pm.response.json().code).to.eql('CUSTOMER_NOT_FOUND'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "KYC profile (unmasked, KYC Service only)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers/{{customerId}}/kyc-profile",
+            "description": "Only kyc-service is a permitted caller (and the evaluator in dev)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('full PAN for matching', () => pm.expect(pm.response.json().pan).to.eql(pm.environment.get('pan')));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Updates (optimistic locking)",
+      "item": [
+        {
+          "name": "Update without If-Match",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers/{{customerId}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"gender\": \"MALE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 428', () => pm.response.to.have.status(428));",
+                  "pm.test('problem code is PRECONDITION_REQUIRED', () => pm.expect(pm.response.json().code).to.eql('PRECONDITION_REQUIRED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update with If-Match",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "If-Match",
+                "value": "{{etag}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers/{{customerId}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"currentAddress\": {\n    \"line1\": \"7 Brigade Road\",\n    \"city\": \"Bengaluru\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560001\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('staleEtag', pm.environment.get('etag'));",
+                  "pm.environment.set('etag', pm.response.headers.get('ETag'));",
+                  "pm.test('old address kept, inactive', () => pm.expect(pm.response.json().addresses.length).to.be.at.least(1));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update with a stale ETag",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "If-Match",
+                "value": "{{staleEtag}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers/{{customerId}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"gender\": \"MALE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 412', () => pm.response.to.have.status(412));",
+                  "pm.test('problem code is VERSION_CONFLICT', () => pm.expect(pm.response.json().code).to.eql('VERSION_CONFLICT'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Address history",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers/{{customerId}}/addresses?includeInactive=true"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('two addresses in history', () => pm.expect(pm.response.json().length).to.be.at.least(2));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Status changes from KYC",
+      "item": [
+        {
+          "name": "KYC started \u2192 KYC_PENDING",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers/{{customerId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"targetStatus\": \"KYC_PENDING\",\n  \"reason\": \"KYC_INITIATED\",\n  \"referenceId\": \"{{$guid}}\",\n  \"eventId\": \"{{eventId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Normally sent by the KYC Service's outbox relay."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('eventId', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('KYC_PENDING', () => pm.expect(pm.response.json().status).to.eql('KYC_PENDING'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Same event delivered twice",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers/{{customerId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"targetStatus\": \"KYC_PENDING\",\n  \"reason\": \"KYC_INITIATED\",\n  \"eventId\": \"{{eventId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "At-least-once delivery: a repeated event id is acknowledged without a second change."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Illegal transition",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers/{{customerId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"targetStatus\": \"KYC_PENDING\",\n  \"reason\": \"TEST\",\n  \"eventId\": \"{{$guid}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Status changes follow a state machine: KYC_PENDING may only go to KYC_VERIFIED, KYC_REJECTED or (after a technical failure) REGISTERED. Here KYC_PENDING \u2192 KYC_PENDING is attempted."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 409', () => pm.response.to.have.status(409));",
+                  "pm.test('problem code is INVALID_STATUS_TRANSITION', () => pm.expect(pm.response.json().code).to.eql('INVALID_STATUS_TRANSITION'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Identity fields locked once KYC started",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "If-Match",
+                "value": "{{etag}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers/{{customerId}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Someone Else\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.sendRequest({url: pm.variables.replaceIn('{{customerUrl}}/internal/customers/{{customerId}}'), header: {'X-Service-Token': pm.variables.get('serviceToken')}}, (e, r) => pm.environment.set('etag', r.headers.get('ETag')));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                  "pm.test('problem code is FIELD_LOCKED', () => pm.expect(pm.response.json().code).to.eql('FIELD_LOCKED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Status history",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers/{{customerId}}/status-history"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('history recorded', () => pm.expect(pm.response.json().map(h => h.toStatus)).to.include('KYC_PENDING'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Access control",
+      "item": [
+        {
+          "name": "No service token",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{customerUrl}}/internal/customers/{{customerId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                  "pm.test('problem code is UNAUTHENTICATED_SERVICE', () => pm.expect(pm.response.json().code).to.eql('UNAUTHENTICATED_SERVICE'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Forged service token",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{forgedServiceToken}}"
+              }
+            ],
+            "url": "{{customerUrl}}/internal/customers/{{customerId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                  "pm.test('problem code is UNAUTHENTICATED_SERVICE', () => pm.expect(pm.response.json().code).to.eql('UNAUTHENTICATED_SERVICE'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Mints a short-lived service token (HS256) as the \"evaluator\" client, so internal APIs can be",
+          "// called directly. The audience is the service the request goes to. Dev profile only.",
+          "(function () {",
+          "  const CryptoJS = require('crypto-js');",
+          "  const b64url = (words) => CryptoJS.enc.Base64.stringify(words).replace(/=+$/, '').replace(/\\+/g, '-').replace(/\\//g, '_');",
+          "  const enc = (obj) => b64url(CryptoJS.enc.Utf8.parse(JSON.stringify(obj)));",
+          "  const url = pm.variables.replaceIn(pm.request.url.toString());",
+          "  const aud = url.startsWith(pm.variables.get('authUrl')) ? 'auth-service'",
+          "    : url.startsWith(pm.variables.get('customerUrl')) ? 'customer-service'",
+          "    : url.startsWith(pm.variables.get('kycUrl')) ? 'kyc-service' : 'bff';",
+          "  const now = Math.floor(Date.now() / 1000);",
+          "  const sign = (secret, audience) => {",
+          "    const unsigned = enc({ alg: 'HS256', typ: 'JWT' }) + '.' + enc({ iss: 'evaluator', aud: audience, iat: now, exp: now + 60, jti: pm.variables.replaceIn('{{$guid}}') });",
+          "    return unsigned + '.' + b64url(CryptoJS.HmacSHA256(unsigned, secret));",
+          "  };",
+          "  const secret = pm.variables.get('evaluatorSecret');",
+          "  pm.variables.set('serviceToken', sign(secret, aud));",
+          "  pm.variables.set('forgedServiceToken', sign('not-the-real-secret-but-32-bytes-long!!', aud));",
+          "  pm.variables.set('wrongAudienceServiceToken', sign(secret, aud === 'kyc-service' ? 'auth-service' : 'kyc-service'));",
+          "})();"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Every BFF response uses the same envelope.",
+          "if (pm.request.url.toString().indexOf('/v1/') >= 0 && (pm.response.headers.get('Content-Type') || '').indexOf('json') >= 0) {",
+          "  pm.test('response uses the standard envelope', () => {",
+          "    const b = pm.response.json();",
+          "    pm.expect(b).to.have.property('success');",
+          "    pm.expect(b).to.have.property('meta');",
+          "    pm.expect(b.meta.requestId).to.be.a('string');",
+          "  });",
+          "}"
+        ]
+      }
+    }
+  ]
+}

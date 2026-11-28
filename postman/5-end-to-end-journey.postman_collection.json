@@ -1,0 +1,2493 @@
+{
+  "info": {
+    "_postman_id": "1f663ec3-f45e-5882-b738-84a9cfdf8f0b",
+    "name": "5. CreditSea \u2014 Complete End-to-End Journey",
+    "description": "The assignment's end-to-end scenario through the BFF, then every required negative case. Run the whole collection in order (Collection Runner or `scripts/run-e2e.sh`); every value (OTP, tokens, user id, customer id, KYC request id, ETag) is captured by scripts \u2014 nothing to copy by hand.\n\nOnly the BFF is called, except the dev-profile hooks in 6d/6e and the deliberate internal calls in 6k.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "1. Sign in with mobile OTP",
+      "item": [
+        {
+          "name": "1 \u2014 send OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "postman-{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/auth/otp/send",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"mobile\": \"{{mobile}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// A fresh 10-digit mobile per run, so collections can be re-run without hitting limits.",
+                  "pm.environment.set('mobile', '9' + String(Math.floor(100000000 + Math.random() * 899999999)));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test('challenge issued, OTP valid 5 minutes', () => {",
+                  "  pm.expect(b.data.challengeId).to.be.a('string');",
+                  "  pm.expect(b.data.expiresInSeconds).to.eql(300);",
+                  "  pm.expect(b.data.destination).to.match(/^X{6}\\d{4}$/);",
+                  "});",
+                  "pm.environment.set('challengeId', b.data.challengeId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1 \u2014 read OTP from mock SMS inbox",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{smsMockUrl}}/dev/messages/latest?mobile={{mobile}}",
+            "description": "Development-only endpoint of the mock SMS provider: returns the last message sent to this number."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const otp = pm.response.json().otp;",
+                  "pm.test('OTP captured', () => pm.expect(otp).to.match(/^\\d{6}$/));",
+                  "pm.environment.set('otp', otp);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1 \u2014 verify OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/auth/otp/verify",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"mobile\": \"{{mobile}}\",\n  \"challengeId\": \"{{challengeId}}\",\n  \"otp\": \"{{otp}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json().data;",
+                  "pm.test('access and refresh tokens issued', () => {",
+                  "  pm.expect(d.tokenType).to.eql('Bearer');",
+                  "  pm.expect(d.accessToken.split('.')).to.have.length(3);",
+                  "  pm.expect(d.refreshToken).to.be.a('string');",
+                  "  pm.expect(d.expiresIn).to.be.above(0);",
+                  "});",
+                  "pm.environment.set('accessToken', d.accessToken);",
+                  "pm.environment.set('refreshToken', d.refreshToken);",
+                  "pm.environment.set('userId', d.userId);",
+                  "pm.environment.set('sessionId', d.sessionId);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. CKYC before registration is rejected",
+      "item": [
+        {
+          "name": "2 \u2014 attempt CKYC before registration",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/kyc/ckyc/initiate",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 403', () => pm.response.to.have.status(403));",
+                  "pm.test('error code is CUSTOMER_NOT_REGISTERED', () => {",
+                  "  const b = pm.response.json();",
+                  "  pm.expect(b.success).to.eql(false);",
+                  "  pm.expect(b.error.code).to.eql('CUSTOMER_NOT_REGISTERED');",
+                  "});",
+                  "pm.test('no KYC request was created', () => pm.expect(pm.response.json().data).to.be.null);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. Register the customer",
+      "item": [
+        {
+          "name": "3 \u2014 register customer",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/customers/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Rahul Kumar Verma\",\n  \"dateOfBirth\": \"1990-05-15\",\n  \"gender\": \"MALE\",\n  \"email\": \"{{email}}\",\n  \"pan\": \"{{pan}}\",\n  \"currentAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"district\": \"Bengaluru Urban\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Scenario 1: registry record matches (Rahul Kumar Verma, 15 May 1990) \u2192 VERIFIED",
+                  "// Mock CERSAI picks its behaviour from the 6th PAN character; the rest is random so the PAN is unique.",
+                  "(function () {",
+                  "  const L = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', r = () => L[Math.floor(Math.random() * 26)];",
+                  "  pm.environment.set('pan', r() + r() + r() + 'P' + r() + '1' + String(Math.floor(100 + Math.random() * 900)) + r());",
+                  "})();",
+                  "pm.environment.set('email', 'postman+' + Date.now() + Math.floor(Math.random() * 1000) + '@example.com');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const d = pm.response.json().data;",
+                  "pm.test('registered, PAN and mobile masked', () => {",
+                  "  pm.expect(d.status).to.eql('REGISTERED');",
+                  "  pm.expect(d.pan).to.match(/^X{5}\\d{4}X$/);",
+                  "  pm.expect(d.mobile).to.match(/^X{6}\\d{4}$/);",
+                  "});",
+                  "pm.environment.set('customerId', d.customerId);",
+                  "pm.environment.set('etag', pm.response.headers.get('ETag'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. CKYC",
+      "item": [
+        {
+          "name": "4 \u2014 initiate CKYC",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/kyc/ckyc/initiate",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 202', () => pm.response.to.have.status(202));",
+                  "const d = pm.response.json().data;",
+                  "pm.test('accepted for asynchronous processing', () => {",
+                  "  pm.expect(d.kycRequestId).to.be.a('string');",
+                  "  pm.expect(d.kycType).to.eql('CKYC');",
+                  "});",
+                  "pm.environment.set('kycRequestId', d.kycRequestId);",
+                  "pm.collectionVariables.set('polls', 0);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4 \u2014 poll KYC status",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/kyc/status",
+            "description": "Repeats itself once a second until the attempt is VERIFIED, REJECTED or FAILED."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const b = pm.response.json();",
+                  "const status = b.data && b.data.latest ? b.data.latest.status : null;",
+                  "const polls = Number(pm.collectionVariables.get('polls') || 0) + 1;",
+                  "if (!['VERIFIED', 'REJECTED', 'FAILED'].includes(status) && polls < 40) {",
+                  "  pm.collectionVariables.set('polls', polls);",
+                  "  console.log('KYC still ' + status + ', polling again (' + polls + ')');",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "  setTimeout(() => {}, 1000);",
+                  "} else {",
+                  "  pm.collectionVariables.set('polls', 0);",
+                  "  pm.test('KYC attempt reached a final state', () => pm.expect(['VERIFIED', 'REJECTED', 'FAILED']).to.include(status));",
+                  "  pm.test('KYC VERIFIED', () => {",
+                  "    pm.expect(status).to.eql('VERIFIED');",
+                  "    pm.expect(b.data.effectiveStatus).to.eql('VERIFIED');",
+                  "    pm.expect(b.data.effectiveRequestId).to.eql(pm.environment.get('kycRequestId'));",
+                  "  });",
+                  "  pm.test('all workflow steps succeeded', () => b.data.latest.steps.forEach(s => pm.expect(s.status).to.eql('SUCCEEDED')));",
+                  "  pm.test('name match score above threshold', () => {",
+                  "    const name = b.data.latest.matchScores.find(m => m.attribute === 'NAME');",
+                  "    pm.expect(name.score).to.be.at.least(name.threshold);",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5. Outcome",
+      "item": [
+        {
+          "name": "5 \u2014 customer status is KYC_VERIFIED",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/home",
+            "description": "The KYC Service tells the Customer Service through a transactional outbox, so the profile can lag the KYC result by a moment; this request re-checks for up to 10 seconds."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json().data;",
+                  "const tries = Number(pm.collectionVariables.get('statusChecks') || 0) + 1;",
+                  "if (d.profile.status !== 'KYC_VERIFIED' && tries < 10) {",
+                  "  pm.collectionVariables.set('statusChecks', tries);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "  setTimeout(() => {}, 1000);",
+                  "} else {",
+                  "  pm.collectionVariables.set('statusChecks', 0);",
+                  "  pm.test('profile status KYC_VERIFIED', () => pm.expect(d.profile.status).to.eql('KYC_VERIFIED'));",
+                  "  pm.test('home aggregates the KYC result', () => pm.expect(d.kyc.effectiveStatus).to.eql('VERIFIED'));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5 \u2014 KYC-sourced address is stored",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/customers/me"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json().data;",
+                  "const kyc = d.addresses.find(a => a.type === 'KYC');",
+                  "pm.test('address from the CKYC record is stored', () => {",
+                  "  pm.expect(kyc, 'KYC address').to.exist;",
+                  "  pm.expect(kyc.source).to.eql('CKYC');",
+                  "  pm.expect(kyc.kycRequestId).to.eql(pm.environment.get('kycRequestId'));",
+                  "});",
+                  "pm.test('self-declared address is kept as well', () => pm.expect(d.addresses.some(a => a.type === 'CURRENT')).to.be.true);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5 \u2014 fetch customer profile",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/customers/me"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json().data;",
+                  "pm.test('profile belongs to the signed-in user', () => {",
+                  "  pm.expect(d.customerId).to.eql(pm.environment.get('customerId'));",
+                  "  pm.expect(d.userId).to.eql(pm.environment.get('userId'));",
+                  "  pm.expect(d.kycVerifiedAt).to.be.a('string');",
+                  "});",
+                  "pm.environment.set('etag', pm.response.headers.get('ETag'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6. Negative cases",
+      "item": [
+        {
+          "name": "6a. Wrong OTP three times",
+          "item": [
+            {
+              "name": "6a \u2014 send OTP",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Request-Id",
+                    "value": "postman-{{$guid}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/send",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// A fresh 10-digit mobile per run, so collections can be re-run without hitting limits.",
+                      "pm.environment.set('n_mobile', '9' + String(Math.floor(100000000 + Math.random() * 899999999)));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const b = pm.response.json();",
+                      "pm.test('challenge issued, OTP valid 5 minutes', () => {",
+                      "  pm.expect(b.data.challengeId).to.be.a('string');",
+                      "  pm.expect(b.data.expiresInSeconds).to.eql(300);",
+                      "  pm.expect(b.data.destination).to.match(/^X{6}\\d{4}$/);",
+                      "});",
+                      "pm.environment.set('n_challengeId', b.data.challengeId);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6a \u2014 read OTP from mock SMS inbox",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{smsMockUrl}}/dev/messages/latest?mobile={{n_mobile}}",
+                "description": "Development-only endpoint of the mock SMS provider: returns the last message sent to this number."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const otp = pm.response.json().otp;",
+                      "pm.test('OTP captured', () => pm.expect(otp).to.match(/^\\d{6}$/));",
+                      "pm.environment.set('n_otp', otp);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6a \u2014 wrong OTP, attempt 1",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/verify",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\",\n  \"challengeId\": \"{{n_challengeId}}\",\n  \"otp\": \"{{wrongOtp}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const otp = pm.environment.get('n_otp');",
+                      "pm.variables.set('wrongOtp', String((Number(otp) + 1) % 1000000).padStart(6, '0'));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+                      "pm.test('error code is OTP_INVALID', () => {",
+                      "  const b = pm.response.json();",
+                      "  pm.expect(b.success).to.eql(false);",
+                      "  pm.expect(b.error.code).to.eql('OTP_INVALID');",
+                      "});",
+                      "pm.test('2 attempts left', () => pm.expect(pm.response.json().error.context.remainingAttempts).to.eql(2));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6a \u2014 wrong OTP, attempt 2",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/verify",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\",\n  \"challengeId\": \"{{n_challengeId}}\",\n  \"otp\": \"{{wrongOtp}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const otp = pm.environment.get('n_otp');",
+                      "pm.variables.set('wrongOtp', String((Number(otp) + 1) % 1000000).padStart(6, '0'));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+                      "pm.test('error code is OTP_INVALID', () => {",
+                      "  const b = pm.response.json();",
+                      "  pm.expect(b.success).to.eql(false);",
+                      "  pm.expect(b.error.code).to.eql('OTP_INVALID');",
+                      "});",
+                      "pm.test('1 attempt left', () => pm.expect(pm.response.json().error.context.remainingAttempts).to.eql(1));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6a \u2014 wrong OTP, attempt 3 exhausts the challenge",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/verify",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\",\n  \"challengeId\": \"{{n_challengeId}}\",\n  \"otp\": \"{{wrongOtp}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const otp = pm.environment.get('n_otp');",
+                      "pm.variables.set('wrongOtp', String((Number(otp) + 1) % 1000000).padStart(6, '0'));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 423', () => pm.response.to.have.status(423));",
+                      "pm.test('error code is OTP_ATTEMPTS_EXHAUSTED', () => {",
+                      "  const b = pm.response.json();",
+                      "  pm.expect(b.success).to.eql(false);",
+                      "  pm.expect(b.error.code).to.eql('OTP_ATTEMPTS_EXHAUSTED');",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6a \u2014 even the correct OTP is now refused",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/verify",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\",\n  \"challengeId\": \"{{n_challengeId}}\",\n  \"otp\": \"{{n_otp}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 423', () => pm.response.to.have.status(423));",
+                      "pm.test('error code is OTP_ATTEMPTS_EXHAUSTED', () => {",
+                      "  const b = pm.response.json();",
+                      "  pm.expect(b.success).to.eql(false);",
+                      "  pm.expect(b.error.code).to.eql('OTP_ATTEMPTS_EXHAUSTED');",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "6b. OTP resend before cooldown",
+          "item": [
+            {
+              "name": "6b \u2014 resend OTP immediately",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/send",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "description": "Second OTP to the same number within 30 seconds."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 429', () => pm.response.to.have.status(429));",
+                      "pm.test('error code is OTP_COOLDOWN', () => {",
+                      "  const b = pm.response.json();",
+                      "  pm.expect(b.success).to.eql(false);",
+                      "  pm.expect(b.error.code).to.eql('OTP_COOLDOWN');",
+                      "});",
+                      "pm.test('says when a resend is possible', () => pm.expect(pm.response.json().error.context.retryAfterSeconds).to.be.above(0));"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "6c. OTP rate limit exceeded",
+          "item": [
+            {
+              "name": "6c \u2014 third OTP request in 10 minutes",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/send",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "description": "Counted by the BFF (3 per mobile per 10 minutes) even though Auth refused it for cooldown."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 429', () => pm.response.to.have.status(429));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6c \u2014 fourth OTP request is rate limited by the BFF",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/send",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"+91 {{n_mobile}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "description": "Written with a +91 prefix: the limit applies to the normalised number, so formatting does not bypass it."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 429', () => pm.response.to.have.status(429));",
+                      "pm.test('error code is RATE_LIMITED', () => {",
+                      "  const b = pm.response.json();",
+                      "  pm.expect(b.success).to.eql(false);",
+                      "  pm.expect(b.error.code).to.eql('RATE_LIMITED');",
+                      "});",
+                      "pm.test('Retry-After header present', () => pm.expect(Number(pm.response.headers.get('Retry-After'))).to.be.above(0));"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "6d. Expired OTP",
+          "item": [
+            {
+              "name": "6d \u2014 send OTP",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Request-Id",
+                    "value": "postman-{{$guid}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/send",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// A fresh 10-digit mobile per run, so collections can be re-run without hitting limits.",
+                      "pm.environment.set('n_mobile', '9' + String(Math.floor(100000000 + Math.random() * 899999999)));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const b = pm.response.json();",
+                      "pm.test('challenge issued, OTP valid 5 minutes', () => {",
+                      "  pm.expect(b.data.challengeId).to.be.a('string');",
+                      "  pm.expect(b.data.expiresInSeconds).to.eql(300);",
+                      "  pm.expect(b.data.destination).to.match(/^X{6}\\d{4}$/);",
+                      "});",
+                      "pm.environment.set('n_challengeId', b.data.challengeId);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6d \u2014 read OTP from mock SMS inbox",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{smsMockUrl}}/dev/messages/latest?mobile={{n_mobile}}",
+                "description": "Development-only endpoint of the mock SMS provider: returns the last message sent to this number."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const otp = pm.response.json().otp;",
+                      "pm.test('OTP captured', () => pm.expect(otp).to.match(/^\\d{6}$/));",
+                      "pm.environment.set('n_otp', otp);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6d \u2014 let the OTP expire (dev hook)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Service-Token",
+                    "value": "{{serviceToken}}"
+                  }
+                ],
+                "url": "{{authUrl}}/internal/dev/auth/challenges/{{n_challengeId}}/expire",
+                "description": "Development-profile hook on the Auth Service (evaluator only): moves the challenge's expiry into the past instead of waiting 5 minutes."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 204', () => pm.response.to.have.status(204));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6d \u2014 verify the expired OTP",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/verify",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\",\n  \"challengeId\": \"{{n_challengeId}}\",\n  \"otp\": \"{{n_otp}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+                      "pm.test('error code is OTP_EXPIRED', () => {",
+                      "  const b = pm.response.json();",
+                      "  pm.expect(b.success).to.eql(false);",
+                      "  pm.expect(b.error.code).to.eql('OTP_EXPIRED');",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "6e. Expired access token",
+          "item": [
+            {
+              "name": "6e \u2014 get an expired copy of the access token (dev hook)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Service-Token",
+                    "value": "{{serviceToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{authUrl}}/internal/dev/auth/tokens/expired",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"accessToken\": \"{{accessToken}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "description": "Development-profile hook: same user and session, expiry one minute in the past, signed with the real key."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "pm.variables.set('expiredAccessToken', pm.response.json().accessToken);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6e \u2014 call an API with the expired token",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{expiredAccessToken}}"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/customers/me"
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                      "pm.test('error code is TOKEN_EXPIRED', () => {",
+                      "  const b = pm.response.json();",
+                      "  pm.expect(b.success).to.eql(false);",
+                      "  pm.expect(b.error.code).to.eql('TOKEN_EXPIRED');",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6e \u2014 call an API without a token",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{bffUrl}}/v1/customers/me"
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                      "pm.test('error code is UNAUTHENTICATED', () => {",
+                      "  const b = pm.response.json();",
+                      "  pm.expect(b.success).to.eql(false);",
+                      "  pm.expect(b.error.code).to.eql('UNAUTHENTICATED');",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "6f. Invalid PAN and DOB, duplicate registration",
+          "item": [
+            {
+              "name": "6f \u2014 send OTP",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Request-Id",
+                    "value": "postman-{{$guid}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/send",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// A fresh 10-digit mobile per run, so collections can be re-run without hitting limits.",
+                      "pm.environment.set('n_mobile', '9' + String(Math.floor(100000000 + Math.random() * 899999999)));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const b = pm.response.json();",
+                      "pm.test('challenge issued, OTP valid 5 minutes', () => {",
+                      "  pm.expect(b.data.challengeId).to.be.a('string');",
+                      "  pm.expect(b.data.expiresInSeconds).to.eql(300);",
+                      "  pm.expect(b.data.destination).to.match(/^X{6}\\d{4}$/);",
+                      "});",
+                      "pm.environment.set('n_challengeId', b.data.challengeId);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6f \u2014 read OTP from mock SMS inbox",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{smsMockUrl}}/dev/messages/latest?mobile={{n_mobile}}",
+                "description": "Development-only endpoint of the mock SMS provider: returns the last message sent to this number."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const otp = pm.response.json().otp;",
+                      "pm.test('OTP captured', () => pm.expect(otp).to.match(/^\\d{6}$/));",
+                      "pm.environment.set('n_otp', otp);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6f \u2014 verify OTP",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/verify",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\",\n  \"challengeId\": \"{{n_challengeId}}\",\n  \"otp\": \"{{n_otp}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const d = pm.response.json().data;",
+                      "pm.test('access and refresh tokens issued', () => {",
+                      "  pm.expect(d.tokenType).to.eql('Bearer');",
+                      "  pm.expect(d.accessToken.split('.')).to.have.length(3);",
+                      "  pm.expect(d.refreshToken).to.be.a('string');",
+                      "  pm.expect(d.expiresIn).to.be.above(0);",
+                      "});",
+                      "pm.environment.set('n_accessToken', d.accessToken);",
+                      "pm.environment.set('n_refreshToken', d.refreshToken);",
+                      "pm.environment.set('n_userId', d.userId);",
+                      "pm.environment.set('n_sessionId', d.sessionId);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6f \u2014 invalid PAN",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{n_accessToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/customers/register",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"fullName\": \"Rahul Kumar Verma\",\n  \"dateOfBirth\": \"1990-05-15\",\n  \"gender\": \"MALE\",\n  \"email\": \"{{n_email}}\",\n  \"pan\": \"{{badPan}}\",\n  \"currentAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"district\": \"Bengaluru Urban\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.variables.set('badPan', 'ABCDE12345');",
+                      "pm.environment.set('n_email', 'postman+' + Date.now() + Math.floor(Math.random() * 1000) + '@example.com');"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                      "pm.test('error code is VALIDATION_FAILED', () => {",
+                      "  const b = pm.response.json();",
+                      "  pm.expect(b.success).to.eql(false);",
+                      "  pm.expect(b.error.code).to.eql('VALIDATION_FAILED');",
+                      "});",
+                      "pm.test('points at the pan field', () => pm.expect(pm.response.json().error.details.map(d => d.field)).to.include('pan'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6f \u2014 invalid DOB (under 18)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{n_accessToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/customers/register",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"fullName\": \"Rahul Kumar Verma\",\n  \"dateOfBirth\": \"{{minorDob}}\",\n  \"gender\": \"MALE\",\n  \"email\": \"{{n_email}}\",\n  \"pan\": \"{{n_pan}}\",\n  \"currentAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"district\": \"Bengaluru Urban\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// valid PAN; only the date of birth is wrong",
+                      "// Mock CERSAI picks its behaviour from the 6th PAN character; the rest is random so the PAN is unique.",
+                      "(function () {",
+                      "  const L = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', r = () => L[Math.floor(Math.random() * 26)];",
+                      "  pm.environment.set('n_pan', r() + r() + r() + 'P' + r() + '1' + String(Math.floor(100 + Math.random() * 900)) + r());",
+                      "})();",
+                      "const d = new Date(); d.setFullYear(d.getFullYear() - 10);",
+                      "pm.variables.set('minorDob', d.toISOString().substring(0, 10));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                      "pm.test('error code is VALIDATION_FAILED', () => {",
+                      "  const b = pm.response.json();",
+                      "  pm.expect(b.success).to.eql(false);",
+                      "  pm.expect(b.error.code).to.eql('VALIDATION_FAILED');",
+                      "});",
+                      "pm.test('points at the dateOfBirth field', () => pm.expect(pm.response.json().error.details.map(d => d.field)).to.include('dateOfBirth'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6f \u2014 PAN already registered by someone else",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{n_accessToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/customers/register",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"fullName\": \"Rahul Kumar Verma\",\n  \"dateOfBirth\": \"1990-05-15\",\n  \"gender\": \"MALE\",\n  \"email\": \"{{n_email}}\",\n  \"pan\": \"{{pan}}\",\n  \"currentAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"district\": \"Bengaluru Urban\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 409', () => pm.response.to.have.status(409));",
+                      "pm.test('error code is PAN_ALREADY_REGISTERED', () => {",
+                      "  const b = pm.response.json();",
+                      "  pm.expect(b.success).to.eql(false);",
+                      "  pm.expect(b.error.code).to.eql('PAN_ALREADY_REGISTERED');",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6f \u2014 duplicate registration of the same user",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{accessToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/customers/register",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"fullName\": \"Rahul Kumar Verma\",\n  \"dateOfBirth\": \"1990-05-15\",\n  \"gender\": \"MALE\",\n  \"email\": \"{{email}}\",\n  \"pan\": \"{{pan2}}\",\n  \"currentAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"district\": \"Bengaluru Urban\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// different PAN, same user: one borrower profile per user",
+                      "// Mock CERSAI picks its behaviour from the 6th PAN character; the rest is random so the PAN is unique.",
+                      "(function () {",
+                      "  const L = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', r = () => L[Math.floor(Math.random() * 26)];",
+                      "  pm.environment.set('pan2', r() + r() + r() + 'P' + r() + '1' + String(Math.floor(100 + Math.random() * 900)) + r());",
+                      "})();"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 409', () => pm.response.to.have.status(409));",
+                      "pm.test('error code is CUSTOMER_ALREADY_EXISTS', () => {",
+                      "  const b = pm.response.json();",
+                      "  pm.expect(b.success).to.eql(false);",
+                      "  pm.expect(b.error.code).to.eql('CUSTOMER_ALREADY_EXISTS');",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "6g. PAN not found in CKYC",
+          "item": [
+            {
+              "name": "6g \u2014 send OTP",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Request-Id",
+                    "value": "postman-{{$guid}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/send",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// A fresh 10-digit mobile per run, so collections can be re-run without hitting limits.",
+                      "pm.environment.set('n_mobile', '9' + String(Math.floor(100000000 + Math.random() * 899999999)));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const b = pm.response.json();",
+                      "pm.test('challenge issued, OTP valid 5 minutes', () => {",
+                      "  pm.expect(b.data.challengeId).to.be.a('string');",
+                      "  pm.expect(b.data.expiresInSeconds).to.eql(300);",
+                      "  pm.expect(b.data.destination).to.match(/^X{6}\\d{4}$/);",
+                      "});",
+                      "pm.environment.set('n_challengeId', b.data.challengeId);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6g \u2014 read OTP from mock SMS inbox",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{smsMockUrl}}/dev/messages/latest?mobile={{n_mobile}}",
+                "description": "Development-only endpoint of the mock SMS provider: returns the last message sent to this number."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const otp = pm.response.json().otp;",
+                      "pm.test('OTP captured', () => pm.expect(otp).to.match(/^\\d{6}$/));",
+                      "pm.environment.set('n_otp', otp);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6g \u2014 verify OTP",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/verify",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\",\n  \"challengeId\": \"{{n_challengeId}}\",\n  \"otp\": \"{{n_otp}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const d = pm.response.json().data;",
+                      "pm.test('access and refresh tokens issued', () => {",
+                      "  pm.expect(d.tokenType).to.eql('Bearer');",
+                      "  pm.expect(d.accessToken.split('.')).to.have.length(3);",
+                      "  pm.expect(d.refreshToken).to.be.a('string');",
+                      "  pm.expect(d.expiresIn).to.be.above(0);",
+                      "});",
+                      "pm.environment.set('n_accessToken', d.accessToken);",
+                      "pm.environment.set('n_refreshToken', d.refreshToken);",
+                      "pm.environment.set('n_userId', d.userId);",
+                      "pm.environment.set('n_sessionId', d.sessionId);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6g \u2014 register customer",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{n_accessToken}}"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{$guid}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/customers/register",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"fullName\": \"Rahul Kumar Verma\",\n  \"dateOfBirth\": \"1990-05-15\",\n  \"gender\": \"MALE\",\n  \"email\": \"{{n_email}}\",\n  \"pan\": \"{{n_pan}}\",\n  \"currentAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"district\": \"Bengaluru Urban\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// Scenario 2: no CKYC record for this PAN \u2192 REJECTED",
+                      "// Mock CERSAI picks its behaviour from the 6th PAN character; the rest is random so the PAN is unique.",
+                      "(function () {",
+                      "  const L = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', r = () => L[Math.floor(Math.random() * 26)];",
+                      "  pm.environment.set('n_pan', r() + r() + r() + 'P' + r() + '2' + String(Math.floor(100 + Math.random() * 900)) + r());",
+                      "})();",
+                      "pm.environment.set('n_email', 'postman+' + Date.now() + Math.floor(Math.random() * 1000) + '@example.com');"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                      "const d = pm.response.json().data;",
+                      "pm.test('registered, PAN and mobile masked', () => {",
+                      "  pm.expect(d.status).to.eql('REGISTERED');",
+                      "  pm.expect(d.pan).to.match(/^X{5}\\d{4}X$/);",
+                      "  pm.expect(d.mobile).to.match(/^X{6}\\d{4}$/);",
+                      "});",
+                      "pm.environment.set('n_customerId', d.customerId);",
+                      "pm.environment.set('n_etag', pm.response.headers.get('ETag'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6g \u2014 initiate CKYC",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{n_accessToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/kyc/ckyc/initiate",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 202', () => pm.response.to.have.status(202));",
+                      "const d = pm.response.json().data;",
+                      "pm.test('accepted for asynchronous processing', () => {",
+                      "  pm.expect(d.kycRequestId).to.be.a('string');",
+                      "  pm.expect(d.kycType).to.eql('CKYC');",
+                      "});",
+                      "pm.environment.set('n_kycRequestId', d.kycRequestId);",
+                      "pm.collectionVariables.set('polls', 0);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6g \u2014 poll KYC status",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{n_accessToken}}"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/kyc/status",
+                "description": "Repeats itself once a second until the attempt is VERIFIED, REJECTED or FAILED."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const b = pm.response.json();",
+                      "const status = b.data && b.data.latest ? b.data.latest.status : null;",
+                      "const polls = Number(pm.collectionVariables.get('polls') || 0) + 1;",
+                      "if (!['VERIFIED', 'REJECTED', 'FAILED'].includes(status) && polls < 40) {",
+                      "  pm.collectionVariables.set('polls', polls);",
+                      "  console.log('KYC still ' + status + ', polling again (' + polls + ')');",
+                      "  postman.setNextRequest(pm.info.requestName);",
+                      "  setTimeout(() => {}, 1000);",
+                      "} else {",
+                      "  pm.collectionVariables.set('polls', 0);",
+                      "  pm.test('KYC attempt reached a final state', () => pm.expect(['VERIFIED', 'REJECTED', 'FAILED']).to.include(status));",
+                      "  pm.test('REJECTED: no CKYC record', () => {",
+                      "    pm.expect(status).to.eql('REJECTED');",
+                      "    pm.expect(b.data.latest.decisionReason).to.eql('CKYC_NOT_FOUND');",
+                      "  });",
+                      "  pm.test('download and matching were skipped', () => pm.expect(b.data.latest.steps.filter(s => s.status === 'SKIPPED').length).to.eql(3));",
+                      "}"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "6h. Name mismatch",
+          "item": [
+            {
+              "name": "6h \u2014 send OTP",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Request-Id",
+                    "value": "postman-{{$guid}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/send",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// A fresh 10-digit mobile per run, so collections can be re-run without hitting limits.",
+                      "pm.environment.set('n_mobile', '9' + String(Math.floor(100000000 + Math.random() * 899999999)));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const b = pm.response.json();",
+                      "pm.test('challenge issued, OTP valid 5 minutes', () => {",
+                      "  pm.expect(b.data.challengeId).to.be.a('string');",
+                      "  pm.expect(b.data.expiresInSeconds).to.eql(300);",
+                      "  pm.expect(b.data.destination).to.match(/^X{6}\\d{4}$/);",
+                      "});",
+                      "pm.environment.set('n_challengeId', b.data.challengeId);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6h \u2014 read OTP from mock SMS inbox",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{smsMockUrl}}/dev/messages/latest?mobile={{n_mobile}}",
+                "description": "Development-only endpoint of the mock SMS provider: returns the last message sent to this number."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const otp = pm.response.json().otp;",
+                      "pm.test('OTP captured', () => pm.expect(otp).to.match(/^\\d{6}$/));",
+                      "pm.environment.set('n_otp', otp);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6h \u2014 verify OTP",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/verify",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\",\n  \"challengeId\": \"{{n_challengeId}}\",\n  \"otp\": \"{{n_otp}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const d = pm.response.json().data;",
+                      "pm.test('access and refresh tokens issued', () => {",
+                      "  pm.expect(d.tokenType).to.eql('Bearer');",
+                      "  pm.expect(d.accessToken.split('.')).to.have.length(3);",
+                      "  pm.expect(d.refreshToken).to.be.a('string');",
+                      "  pm.expect(d.expiresIn).to.be.above(0);",
+                      "});",
+                      "pm.environment.set('n_accessToken', d.accessToken);",
+                      "pm.environment.set('n_refreshToken', d.refreshToken);",
+                      "pm.environment.set('n_userId', d.userId);",
+                      "pm.environment.set('n_sessionId', d.sessionId);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6h \u2014 register customer",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{n_accessToken}}"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{$guid}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/customers/register",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"fullName\": \"Rahul Kumar Verma\",\n  \"dateOfBirth\": \"1990-05-15\",\n  \"gender\": \"MALE\",\n  \"email\": \"{{n_email}}\",\n  \"pan\": \"{{n_pan}}\",\n  \"currentAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"district\": \"Bengaluru Urban\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// Scenario 3: registry record is under a different name \u2192 REJECTED",
+                      "// Mock CERSAI picks its behaviour from the 6th PAN character; the rest is random so the PAN is unique.",
+                      "(function () {",
+                      "  const L = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', r = () => L[Math.floor(Math.random() * 26)];",
+                      "  pm.environment.set('n_pan', r() + r() + r() + 'P' + r() + '3' + String(Math.floor(100 + Math.random() * 900)) + r());",
+                      "})();",
+                      "pm.environment.set('n_email', 'postman+' + Date.now() + Math.floor(Math.random() * 1000) + '@example.com');"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                      "const d = pm.response.json().data;",
+                      "pm.test('registered, PAN and mobile masked', () => {",
+                      "  pm.expect(d.status).to.eql('REGISTERED');",
+                      "  pm.expect(d.pan).to.match(/^X{5}\\d{4}X$/);",
+                      "  pm.expect(d.mobile).to.match(/^X{6}\\d{4}$/);",
+                      "});",
+                      "pm.environment.set('n_customerId', d.customerId);",
+                      "pm.environment.set('n_etag', pm.response.headers.get('ETag'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6h \u2014 initiate CKYC",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{n_accessToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/kyc/ckyc/initiate",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 202', () => pm.response.to.have.status(202));",
+                      "const d = pm.response.json().data;",
+                      "pm.test('accepted for asynchronous processing', () => {",
+                      "  pm.expect(d.kycRequestId).to.be.a('string');",
+                      "  pm.expect(d.kycType).to.eql('CKYC');",
+                      "});",
+                      "pm.environment.set('n_kycRequestId', d.kycRequestId);",
+                      "pm.collectionVariables.set('polls', 0);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6h \u2014 poll KYC status",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{n_accessToken}}"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/kyc/status",
+                "description": "Repeats itself once a second until the attempt is VERIFIED, REJECTED or FAILED."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const b = pm.response.json();",
+                      "const status = b.data && b.data.latest ? b.data.latest.status : null;",
+                      "const polls = Number(pm.collectionVariables.get('polls') || 0) + 1;",
+                      "if (!['VERIFIED', 'REJECTED', 'FAILED'].includes(status) && polls < 40) {",
+                      "  pm.collectionVariables.set('polls', polls);",
+                      "  console.log('KYC still ' + status + ', polling again (' + polls + ')');",
+                      "  postman.setNextRequest(pm.info.requestName);",
+                      "  setTimeout(() => {}, 1000);",
+                      "} else {",
+                      "  pm.collectionVariables.set('polls', 0);",
+                      "  pm.test('KYC attempt reached a final state', () => pm.expect(['VERIFIED', 'REJECTED', 'FAILED']).to.include(status));",
+                      "  pm.test('REJECTED: name mismatch', () => {",
+                      "    pm.expect(status).to.eql('REJECTED');",
+                      "    pm.expect(b.data.latest.decisionReason).to.eql('NAME_MISMATCH');",
+                      "  });",
+                      "  pm.test('name score below threshold, DOB matched', () => {",
+                      "    const name = b.data.latest.matchScores.find(m => m.attribute === 'NAME');",
+                      "    pm.expect(name.passed).to.be.false;",
+                      "    pm.expect(name.score).to.be.below(name.threshold);",
+                      "    pm.expect(b.data.latest.matchScores.find(m => m.attribute === 'DOB').passed).to.be.true;",
+                      "  });",
+                      "}"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "6i. CKYC registry timeout",
+          "item": [
+            {
+              "name": "6i \u2014 send OTP",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Request-Id",
+                    "value": "postman-{{$guid}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/send",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// A fresh 10-digit mobile per run, so collections can be re-run without hitting limits.",
+                      "pm.environment.set('n_mobile', '9' + String(Math.floor(100000000 + Math.random() * 899999999)));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const b = pm.response.json();",
+                      "pm.test('challenge issued, OTP valid 5 minutes', () => {",
+                      "  pm.expect(b.data.challengeId).to.be.a('string');",
+                      "  pm.expect(b.data.expiresInSeconds).to.eql(300);",
+                      "  pm.expect(b.data.destination).to.match(/^X{6}\\d{4}$/);",
+                      "});",
+                      "pm.environment.set('n_challengeId', b.data.challengeId);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6i \u2014 read OTP from mock SMS inbox",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{smsMockUrl}}/dev/messages/latest?mobile={{n_mobile}}",
+                "description": "Development-only endpoint of the mock SMS provider: returns the last message sent to this number."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const otp = pm.response.json().otp;",
+                      "pm.test('OTP captured', () => pm.expect(otp).to.match(/^\\d{6}$/));",
+                      "pm.environment.set('n_otp', otp);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6i \u2014 verify OTP",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/auth/otp/verify",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": \"{{n_mobile}}\",\n  \"challengeId\": \"{{n_challengeId}}\",\n  \"otp\": \"{{n_otp}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const d = pm.response.json().data;",
+                      "pm.test('access and refresh tokens issued', () => {",
+                      "  pm.expect(d.tokenType).to.eql('Bearer');",
+                      "  pm.expect(d.accessToken.split('.')).to.have.length(3);",
+                      "  pm.expect(d.refreshToken).to.be.a('string');",
+                      "  pm.expect(d.expiresIn).to.be.above(0);",
+                      "});",
+                      "pm.environment.set('n_accessToken', d.accessToken);",
+                      "pm.environment.set('n_refreshToken', d.refreshToken);",
+                      "pm.environment.set('n_userId', d.userId);",
+                      "pm.environment.set('n_sessionId', d.sessionId);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6i \u2014 register customer",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{n_accessToken}}"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{$guid}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/customers/register",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"fullName\": \"Rahul Kumar Verma\",\n  \"dateOfBirth\": \"1990-05-15\",\n  \"gender\": \"MALE\",\n  \"email\": \"{{n_email}}\",\n  \"pan\": \"{{n_pan}}\",\n  \"currentAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"district\": \"Bengaluru Urban\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// Scenario 5: registry never answers in time \u2192 FAILED after retries",
+                      "// Mock CERSAI picks its behaviour from the 6th PAN character; the rest is random so the PAN is unique.",
+                      "(function () {",
+                      "  const L = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', r = () => L[Math.floor(Math.random() * 26)];",
+                      "  pm.environment.set('n_pan', r() + r() + r() + 'P' + r() + '5' + String(Math.floor(100 + Math.random() * 900)) + r());",
+                      "})();",
+                      "pm.environment.set('n_email', 'postman+' + Date.now() + Math.floor(Math.random() * 1000) + '@example.com');"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                      "const d = pm.response.json().data;",
+                      "pm.test('registered, PAN and mobile masked', () => {",
+                      "  pm.expect(d.status).to.eql('REGISTERED');",
+                      "  pm.expect(d.pan).to.match(/^X{5}\\d{4}X$/);",
+                      "  pm.expect(d.mobile).to.match(/^X{6}\\d{4}$/);",
+                      "});",
+                      "pm.environment.set('n_customerId', d.customerId);",
+                      "pm.environment.set('n_etag', pm.response.headers.get('ETag'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6i \u2014 initiate CKYC",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{n_accessToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/kyc/ckyc/initiate",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 202', () => pm.response.to.have.status(202));",
+                      "const d = pm.response.json().data;",
+                      "pm.test('accepted for asynchronous processing', () => {",
+                      "  pm.expect(d.kycRequestId).to.be.a('string');",
+                      "  pm.expect(d.kycType).to.eql('CKYC');",
+                      "});",
+                      "pm.environment.set('n_kycRequestId', d.kycRequestId);",
+                      "pm.collectionVariables.set('polls', 0);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6i \u2014 poll KYC status",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{n_accessToken}}"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/kyc/status",
+                "description": "Repeats itself once a second until the attempt is VERIFIED, REJECTED or FAILED."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const b = pm.response.json();",
+                      "const status = b.data && b.data.latest ? b.data.latest.status : null;",
+                      "const polls = Number(pm.collectionVariables.get('polls') || 0) + 1;",
+                      "if (!['VERIFIED', 'REJECTED', 'FAILED'].includes(status) && polls < 40) {",
+                      "  pm.collectionVariables.set('polls', polls);",
+                      "  console.log('KYC still ' + status + ', polling again (' + polls + ')');",
+                      "  postman.setNextRequest(pm.info.requestName);",
+                      "  setTimeout(() => {}, 1000);",
+                      "} else {",
+                      "  pm.collectionVariables.set('polls', 0);",
+                      "  pm.test('KYC attempt reached a final state', () => pm.expect(['VERIFIED', 'REJECTED', 'FAILED']).to.include(status));",
+                      "  pm.test('FAILED after retries, not a rejection', () => {",
+                      "    pm.expect(status).to.eql('FAILED');",
+                      "    pm.expect(b.data.latest.decisionReason).to.eql('REGISTRY_TIMEOUT');",
+                      "    const search = b.data.latest.steps.find(s => s.name === 'SEARCH');",
+                      "    pm.expect(search.status).to.eql('FAILED');",
+                      "    pm.expect(search.attempts).to.be.above(1);",
+                      "  });",
+                      "  pm.test('a technical failure is not a KYC result', () => pm.expect(b.data.effectiveStatus).to.be.undefined);",
+                      "}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6i \u2014 customer can retry (status back to REGISTERED)",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{n_accessToken}}"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/customers/me",
+                "description": "Delivered through the outbox, so re-checked for up to 10 seconds."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const tries = Number(pm.collectionVariables.get('statusChecks') || 0) + 1;",
+                      "if (!(pm.response.json().data.status === 'REGISTERED') && tries < 10) {",
+                      "  pm.collectionVariables.set('statusChecks', tries);",
+                      "  postman.setNextRequest(pm.info.requestName);",
+                      "  setTimeout(() => {}, 1000);",
+                      "} else {",
+                      "  pm.collectionVariables.set('statusChecks', 0);",
+                      "  pm.test('status REGISTERED', () => pm.expect(pm.response.json().data.status).to.eql('REGISTERED'));",
+                      "}"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "6j. Disabled BFF route",
+          "item": [
+            {
+              "name": "6j \u2014 call a disabled route",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{accessToken}}"
+                  }
+                ],
+                "url": "{{bffUrl}}/v1/customers/me/addresses",
+                "description": "customer.addresses is seeded with enabled = false."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 503', () => pm.response.to.have.status(503));",
+                      "pm.test('error code is ROUTE_DISABLED', () => {",
+                      "  const b = pm.response.json();",
+                      "  pm.expect(b.success).to.eql(false);",
+                      "  pm.expect(b.error.code).to.eql('ROUTE_DISABLED');",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "6k. Unauthorized internal API access",
+          "item": [
+            {
+              "name": "6k \u2014 internal API without a service token",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{customerUrl}}/internal/customers/{{customerId}}"
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                      "pm.test('problem code is UNAUTHENTICATED_SERVICE', () => pm.expect(pm.response.json().code).to.eql('UNAUTHENTICATED_SERVICE'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6k \u2014 internal API with a forged service token",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "X-Service-Token",
+                    "value": "{{forgedServiceToken}}"
+                  }
+                ],
+                "url": "{{customerUrl}}/internal/customers/{{customerId}}"
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                      "pm.test('problem code is UNAUTHENTICATED_SERVICE', () => pm.expect(pm.response.json().code).to.eql('UNAUTHENTICATED_SERVICE'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6k \u2014 service token minted for another service",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "X-Service-Token",
+                    "value": "{{wrongAudienceServiceToken}}"
+                  }
+                ],
+                "url": "{{customerUrl}}/internal/customers/{{customerId}}"
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                      "pm.test('problem code is UNAUTHENTICATED_SERVICE', () => pm.expect(pm.response.json().code).to.eql('UNAUTHENTICATED_SERVICE'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6k \u2014 user access token is not a service token",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{accessToken}}"
+                  }
+                ],
+                "url": "{{kycUrl}}/internal/kyc/customers/{{customerId}}/latest"
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                      "pm.test('problem code is UNAUTHENTICATED_SERVICE', () => pm.expect(pm.response.json().code).to.eql('UNAUTHENTICATED_SERVICE'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "6k \u2014 BFF route admin without a service token",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{bffUrl}}/internal/admin/routes"
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 401', () => pm.response.to.have.status(401));"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Mints a short-lived service token (HS256) as the \"evaluator\" client, so internal APIs can be",
+          "// called directly. The audience is the service the request goes to. Dev profile only.",
+          "(function () {",
+          "  const CryptoJS = require('crypto-js');",
+          "  const b64url = (words) => CryptoJS.enc.Base64.stringify(words).replace(/=+$/, '').replace(/\\+/g, '-').replace(/\\//g, '_');",
+          "  const enc = (obj) => b64url(CryptoJS.enc.Utf8.parse(JSON.stringify(obj)));",
+          "  const url = pm.variables.replaceIn(pm.request.url.toString());",
+          "  const aud = url.startsWith(pm.variables.get('authUrl')) ? 'auth-service'",
+          "    : url.startsWith(pm.variables.get('customerUrl')) ? 'customer-service'",
+          "    : url.startsWith(pm.variables.get('kycUrl')) ? 'kyc-service' : 'bff';",
+          "  const now = Math.floor(Date.now() / 1000);",
+          "  const sign = (secret, audience) => {",
+          "    const unsigned = enc({ alg: 'HS256', typ: 'JWT' }) + '.' + enc({ iss: 'evaluator', aud: audience, iat: now, exp: now + 60, jti: pm.variables.replaceIn('{{$guid}}') });",
+          "    return unsigned + '.' + b64url(CryptoJS.HmacSHA256(unsigned, secret));",
+          "  };",
+          "  const secret = pm.variables.get('evaluatorSecret');",
+          "  pm.variables.set('serviceToken', sign(secret, aud));",
+          "  pm.variables.set('forgedServiceToken', sign('not-the-real-secret-but-32-bytes-long!!', aud));",
+          "  pm.variables.set('wrongAudienceServiceToken', sign(secret, aud === 'kyc-service' ? 'auth-service' : 'kyc-service'));",
+          "})();"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Every BFF response uses the same envelope.",
+          "if (pm.request.url.toString().indexOf('/v1/') >= 0 && (pm.response.headers.get('Content-Type') || '').indexOf('json') >= 0) {",
+          "  pm.test('response uses the standard envelope', () => {",
+          "    const b = pm.response.json();",
+          "    pm.expect(b).to.have.property('success');",
+          "    pm.expect(b).to.have.property('meta');",
+          "    pm.expect(b.meta.requestId).to.be.a('string');",
+          "  });",
+          "}"
+        ]
+      }
+    }
+  ]
+}

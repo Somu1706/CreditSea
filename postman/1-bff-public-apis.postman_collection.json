@@ -1,0 +1,1374 @@
+{
+  "info": {
+    "_postman_id": "40194457-e24b-56dd-8b8a-eedac2b903af",
+    "name": "1. CreditSea \u2014 BFF Public APIs",
+    "description": "Every public API (all go through the BFF on port 8080) plus gateway behaviour and the live route administration API. Runs top to bottom; all values are captured automatically.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Auth \u2014 send OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "postman-{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/auth/otp/send",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"mobile\": \"{{mobile}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// A fresh 10-digit mobile per run, so collections can be re-run without hitting limits.",
+                  "pm.environment.set('mobile', '9' + String(Math.floor(100000000 + Math.random() * 899999999)));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test('challenge issued, OTP valid 5 minutes', () => {",
+                  "  pm.expect(b.data.challengeId).to.be.a('string');",
+                  "  pm.expect(b.data.expiresInSeconds).to.eql(300);",
+                  "  pm.expect(b.data.destination).to.match(/^X{6}\\d{4}$/);",
+                  "});",
+                  "pm.environment.set('challengeId', b.data.challengeId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Auth \u2014 read OTP from mock SMS inbox",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{smsMockUrl}}/dev/messages/latest?mobile={{mobile}}",
+            "description": "Development-only endpoint of the mock SMS provider: returns the last message sent to this number."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const otp = pm.response.json().otp;",
+                  "pm.test('OTP captured', () => pm.expect(otp).to.match(/^\\d{6}$/));",
+                  "pm.environment.set('otp', otp);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Auth \u2014 verify OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/auth/otp/verify",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"mobile\": \"{{mobile}}\",\n  \"challengeId\": \"{{challengeId}}\",\n  \"otp\": \"{{otp}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json().data;",
+                  "pm.test('access and refresh tokens issued', () => {",
+                  "  pm.expect(d.tokenType).to.eql('Bearer');",
+                  "  pm.expect(d.accessToken.split('.')).to.have.length(3);",
+                  "  pm.expect(d.refreshToken).to.be.a('string');",
+                  "  pm.expect(d.expiresIn).to.be.above(0);",
+                  "});",
+                  "pm.environment.set('accessToken', d.accessToken);",
+                  "pm.environment.set('refreshToken', d.refreshToken);",
+                  "pm.environment.set('userId', d.userId);",
+                  "pm.environment.set('sessionId', d.sessionId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Auth \u2014 refresh tokens (rotation)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/auth/token/refresh",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{refreshToken}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('previousRefreshToken', pm.environment.get('refreshToken'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json().data;",
+                  "pm.test('new refresh token issued', () => pm.expect(d.refreshToken).to.not.eql(pm.variables.get('previousRefreshToken')));",
+                  "pm.collectionVariables.set('usedRefreshToken', pm.variables.get('previousRefreshToken'));",
+                  "pm.environment.set('accessToken', d.accessToken);",
+                  "pm.environment.set('refreshToken', d.refreshToken);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Customer",
+      "item": [
+        {
+          "name": "Customer \u2014 profile before registration",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/customers/me"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 403', () => pm.response.to.have.status(403));",
+                  "pm.test('error code is CUSTOMER_NOT_REGISTERED', () => {",
+                  "  const b = pm.response.json();",
+                  "  pm.expect(b.success).to.eql(false);",
+                  "  pm.expect(b.error.code).to.eql('CUSTOMER_NOT_REGISTERED');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Customer \u2014 register customer",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/customers/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Rahul Kumar Verma\",\n  \"dateOfBirth\": \"1990-05-15\",\n  \"gender\": \"MALE\",\n  \"email\": \"{{email}}\",\n  \"pan\": \"{{pan}}\",\n  \"currentAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"district\": \"Bengaluru Urban\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Scenario 1 PAN: CKYC will verify this customer",
+                  "// Mock CERSAI picks its behaviour from the 6th PAN character; the rest is random so the PAN is unique.",
+                  "(function () {",
+                  "  const L = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', r = () => L[Math.floor(Math.random() * 26)];",
+                  "  pm.environment.set('pan', r() + r() + r() + 'P' + r() + '1' + String(Math.floor(100 + Math.random() * 900)) + r());",
+                  "})();",
+                  "pm.environment.set('email', 'postman+' + Date.now() + Math.floor(Math.random() * 1000) + '@example.com');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const d = pm.response.json().data;",
+                  "pm.test('registered, PAN and mobile masked', () => {",
+                  "  pm.expect(d.status).to.eql('REGISTERED');",
+                  "  pm.expect(d.pan).to.match(/^X{5}\\d{4}X$/);",
+                  "  pm.expect(d.mobile).to.match(/^X{6}\\d{4}$/);",
+                  "});",
+                  "pm.environment.set('customerId', d.customerId);",
+                  "pm.environment.set('etag', pm.response.headers.get('ETag'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Customer \u2014 get my profile",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/customers/me"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('ETag returned', () => pm.expect(pm.response.headers.get('ETag')).to.match(/^\"\\d+\"$/));",
+                  "pm.environment.set('etag', pm.response.headers.get('ETag'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Customer \u2014 update without If-Match",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/customers/me",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"gender\": \"MALE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 428', () => pm.response.to.have.status(428));",
+                  "pm.test('error code is PRECONDITION_REQUIRED', () => {",
+                  "  const b = pm.response.json();",
+                  "  pm.expect(b.success).to.eql(false);",
+                  "  pm.expect(b.error.code).to.eql('PRECONDITION_REQUIRED');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Customer \u2014 update my profile",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "If-Match",
+                "value": "{{etag}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/customers/me",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"currentAddress\": {\n    \"line1\": \"45 Residency Road\",\n    \"city\": \"Bengaluru\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560025\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.set('email', 'postman+' + Date.now() + Math.floor(Math.random() * 1000) + '@example.com');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('version moved on', () => pm.expect(pm.response.headers.get('ETag')).to.not.eql(pm.environment.get('etag')));",
+                  "pm.collectionVariables.set('staleEtag', pm.environment.get('etag'));",
+                  "pm.environment.set('etag', pm.response.headers.get('ETag'));",
+                  "pm.test('previous address kept in history', () => pm.expect(pm.response.json().data.addresses.length).to.be.at.least(1));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Customer \u2014 update with a stale ETag",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "If-Match",
+                "value": "{{staleEtag}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/customers/me",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"gender\": \"MALE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 412', () => pm.response.to.have.status(412));",
+                  "pm.test('error code is VERSION_CONFLICT', () => {",
+                  "  const b = pm.response.json();",
+                  "  pm.expect(b.success).to.eql(false);",
+                  "  pm.expect(b.error.code).to.eql('VERSION_CONFLICT');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "KYC",
+      "item": [
+        {
+          "name": "KYC \u2014 status before any attempt",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/kyc/status"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', () => pm.response.to.have.status(404));",
+                  "pm.test('error code is KYC_NOT_STARTED', () => {",
+                  "  const b = pm.response.json();",
+                  "  pm.expect(b.success).to.eql(false);",
+                  "  pm.expect(b.error.code).to.eql('KYC_NOT_STARTED');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "KYC \u2014 initiate CKYC",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/kyc/ckyc/initiate",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 202', () => pm.response.to.have.status(202));",
+                  "const d = pm.response.json().data;",
+                  "pm.test('accepted for asynchronous processing', () => {",
+                  "  pm.expect(d.kycRequestId).to.be.a('string');",
+                  "  pm.expect(d.kycType).to.eql('CKYC');",
+                  "});",
+                  "pm.environment.set('kycRequestId', d.kycRequestId);",
+                  "pm.collectionVariables.set('polls', 0);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "KYC \u2014 poll KYC status",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/kyc/status",
+            "description": "Repeats itself once a second until the attempt is VERIFIED, REJECTED or FAILED."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const b = pm.response.json();",
+                  "const status = b.data && b.data.latest ? b.data.latest.status : null;",
+                  "const polls = Number(pm.collectionVariables.get('polls') || 0) + 1;",
+                  "if (!['VERIFIED', 'REJECTED', 'FAILED'].includes(status) && polls < 40) {",
+                  "  pm.collectionVariables.set('polls', polls);",
+                  "  console.log('KYC still ' + status + ', polling again (' + polls + ')');",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "  setTimeout(() => {}, 1000);",
+                  "} else {",
+                  "  pm.collectionVariables.set('polls', 0);",
+                  "  pm.test('KYC attempt reached a final state', () => pm.expect(['VERIFIED', 'REJECTED', 'FAILED']).to.include(status));",
+                  "  pm.test('VERIFIED', () => pm.expect(status).to.eql('VERIFIED'));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "KYC \u2014 initiate again after verification",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/kyc/ckyc/initiate",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Refused by the BFF (status KYC_VERIFIED is not allowed) or, if the status update is still in the outbox, by the KYC Service itself (already verified). Either way nothing new starts."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 409', () => pm.response.to.have.status(409));",
+                  "pm.test('refused as already verified', () => pm.expect(['CUSTOMER_STATUS_NOT_ALLOWED', 'KYC_ALREADY_VERIFIED']).to.include(pm.response.json().error.code));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "KYC \u2014 profile fields are locked after KYC",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "If-Match",
+                "value": "{{etag}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/customers/me",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Someone Else\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// refresh the ETag first: KYC changed the profile",
+                  "pm.sendRequest({url: pm.variables.replaceIn('{{bffUrl}}/v1/customers/me'), header: {Authorization: 'Bearer ' + pm.environment.get('accessToken')}}, (e, r) => pm.environment.set('etag', r.headers.get('ETag')));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                  "pm.test('error code is FIELD_LOCKED', () => {",
+                  "  const b = pm.response.json();",
+                  "  pm.expect(b.success).to.eql(false);",
+                  "  pm.expect(b.error.code).to.eql('FIELD_LOCKED');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Aggregates",
+      "item": [
+        {
+          "name": "Home \u2014 profile and KYC in one call",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/home"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json().data;",
+                  "pm.test('both parts present', () => { pm.expect(d.profile.customerId).to.eql(pm.environment.get('customerId')); pm.expect(d.kyc.effectiveStatus).to.eql('VERIFIED'); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Gateway behaviour",
+      "item": [
+        {
+          "name": "Gateway \u2014 unknown path",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{bffUrl}}/v1/nothing-here"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', () => pm.response.to.have.status(404));",
+                  "pm.test('error code is ROUTE_NOT_FOUND', () => {",
+                  "  const b = pm.response.json();",
+                  "  pm.expect(b.success).to.eql(false);",
+                  "  pm.expect(b.error.code).to.eql('ROUTE_NOT_FOUND');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Gateway \u2014 wrong method",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{bffUrl}}/v1/customers/me"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 405', () => pm.response.to.have.status(405));",
+                  "pm.test('error code is METHOD_NOT_ALLOWED', () => {",
+                  "  const b = pm.response.json();",
+                  "  pm.expect(b.success).to.eql(false);",
+                  "  pm.expect(b.error.code).to.eql('METHOD_NOT_ALLOWED');",
+                  "});",
+                  "pm.test('Allow header', () => pm.expect(pm.response.headers.get('Allow')).to.include('GET'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Gateway \u2014 disabled route",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/customers/me/addresses"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 503', () => pm.response.to.have.status(503));",
+                  "pm.test('error code is ROUTE_DISABLED', () => {",
+                  "  const b = pm.response.json();",
+                  "  pm.expect(b.success).to.eql(false);",
+                  "  pm.expect(b.error.code).to.eql('ROUTE_DISABLED');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Gateway \u2014 correlation id is echoed",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "X-Request-Id",
+                "value": "postman-trace-0001"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/home"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('same id in header and meta', () => {",
+                  "  pm.expect(pm.response.headers.get('X-Request-Id')).to.eql('postman-trace-0001');",
+                  "  pm.expect(pm.response.json().meta.requestId).to.eql('postman-trace-0001');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Gateway \u2014 refresh token reuse is detected",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/auth/token/refresh",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{usedRefreshToken}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "The whole session is revoked. Access tokens of that session stop working at the latest when the BFF's session cache entry expires (60 s); logout through the BFF is immediate."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                  "pm.test('error code is REFRESH_TOKEN_REUSED', () => {",
+                  "  const b = pm.response.json();",
+                  "  pm.expect(b.success).to.eql(false);",
+                  "  pm.expect(b.error.code).to.eql('REFRESH_TOKEN_REUSED');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Route admin (live configuration)",
+      "item": [
+        {
+          "name": "Admin \u2014 send OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "postman-{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/auth/otp/send",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"mobile\": \"{{mobile}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// A fresh 10-digit mobile per run, so collections can be re-run without hitting limits.",
+                  "pm.environment.set('mobile', '9' + String(Math.floor(100000000 + Math.random() * 899999999)));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test('challenge issued, OTP valid 5 minutes', () => {",
+                  "  pm.expect(b.data.challengeId).to.be.a('string');",
+                  "  pm.expect(b.data.expiresInSeconds).to.eql(300);",
+                  "  pm.expect(b.data.destination).to.match(/^X{6}\\d{4}$/);",
+                  "});",
+                  "pm.environment.set('challengeId', b.data.challengeId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin \u2014 read OTP from mock SMS inbox",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{smsMockUrl}}/dev/messages/latest?mobile={{mobile}}",
+            "description": "Development-only endpoint of the mock SMS provider: returns the last message sent to this number."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const otp = pm.response.json().otp;",
+                  "pm.test('OTP captured', () => pm.expect(otp).to.match(/^\\d{6}$/));",
+                  "pm.environment.set('otp', otp);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin \u2014 verify OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/auth/otp/verify",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"mobile\": \"{{mobile}}\",\n  \"challengeId\": \"{{challengeId}}\",\n  \"otp\": \"{{otp}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json().data;",
+                  "pm.test('access and refresh tokens issued', () => {",
+                  "  pm.expect(d.tokenType).to.eql('Bearer');",
+                  "  pm.expect(d.accessToken.split('.')).to.have.length(3);",
+                  "  pm.expect(d.refreshToken).to.be.a('string');",
+                  "  pm.expect(d.expiresIn).to.be.above(0);",
+                  "});",
+                  "pm.environment.set('accessToken', d.accessToken);",
+                  "pm.environment.set('refreshToken', d.refreshToken);",
+                  "pm.environment.set('userId', d.userId);",
+                  "pm.environment.set('sessionId', d.sessionId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin \u2014 list routes",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              }
+            ],
+            "url": "{{bffUrl}}/internal/admin/routes"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('home is an AGGREGATE route', () => pm.expect(pm.response.json().find(r => r.routeKey === 'home').mode).to.eql('AGGREGATE'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin \u2014 publish GET /v1/kyc/history without a redeploy",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/internal/admin/routes",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"routeKey\": \"kyc.history.{{$timestamp}}\",\n  \"method\": \"GET\",\n  \"pathPattern\": \"/v1/kyc/history\",\n  \"timeoutMs\": 3000,\n  \"description\": \"All KYC attempts of the signed-in customer\",\n  \"targets\": [\n    {\n      \"serviceCode\": \"KYC\",\n      \"method\": \"GET\",\n      \"pathTemplate\": \"/internal/kyc/customers/{customerId}/requests\",\n      \"retryAttempts\": 1,\n      \"forwardBody\": false\n    }\n  ],\n  \"rules\": [\n    {\n      \"type\": \"AUTH_REQUIRED\"\n    },\n    {\n      \"type\": \"CUSTOMER_STATUS_IN\",\n      \"params\": {\n        \"allowed\": [\n          \"REGISTERED\",\n          \"KYC_PENDING\",\n          \"KYC_VERIFIED\",\n          \"KYC_REJECTED\"\n        ]\n      }\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Route administration on the BFF (internal, service token required; in the dev profile the evaluator client may call it). Every change is audited in bff_db.route_config_audit and reaches all BFF instances immediately."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201 (or 409 if a kyc.history route already exists)', () => pm.expect([201, 409]).to.include(pm.response.code));",
+                  "if (pm.response.code === 201) { pm.collectionVariables.set('newRouteKey', pm.response.json().routeKey); pm.test('route is usable', () => pm.expect(pm.response.json().usable).to.be.true); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin \u2014 call the new route (register first)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/customers/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Rahul Kumar Verma\",\n  \"dateOfBirth\": \"1990-05-15\",\n  \"gender\": \"MALE\",\n  \"email\": \"{{email}}\",\n  \"pan\": \"{{pan}}\",\n  \"currentAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Indiranagar\",\n    \"city\": \"Bengaluru\",\n    \"district\": \"Bengaluru Urban\",\n    \"state\": \"Karnataka\",\n    \"pincode\": \"560038\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// any PAN",
+                  "// Mock CERSAI picks its behaviour from the 6th PAN character; the rest is random so the PAN is unique.",
+                  "(function () {",
+                  "  const L = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', r = () => L[Math.floor(Math.random() * 26)];",
+                  "  pm.environment.set('pan', r() + r() + r() + 'P' + r() + '2' + String(Math.floor(100 + Math.random() * 900)) + r());",
+                  "})();",
+                  "pm.environment.set('email', 'postman+' + Date.now() + Math.floor(Math.random() * 1000) + '@example.com');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "pm.environment.set('customerId', pm.response.json().data.customerId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin \u2014 GET /v1/kyc/history",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/kyc/history"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('history is a list', () => pm.expect(pm.response.json().data).to.be.an('array'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin \u2014 enable the addresses route",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/internal/admin/routes/customer.addresses",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"enabled\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('enabled', () => pm.expect(pm.response.json().enabled).to.be.true);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin \u2014 the route answers now",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/customers/me/addresses"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin \u2014 disable it again",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/internal/admin/routes/customer.addresses",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"enabled\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin \u2014 delete the route added above",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              }
+            ],
+            "url": "{{bffUrl}}/internal/admin/routes/{{newRouteKey}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 204 (or 404 if it pre-existed)', () => pm.expect([204, 404]).to.include(pm.response.code));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin \u2014 force a reload on every instance",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Service-Token",
+                "value": "{{serviceToken}}"
+              }
+            ],
+            "url": "{{bffUrl}}/internal/admin/routes/cache/refresh"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('no unusable routes', () => pm.expect(pm.response.json().unusableRoutes).to.be.empty);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin \u2014 sign out",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/auth/logout",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('one session revoked', () => pm.expect(pm.response.json().data.sessionsRevoked).to.eql(1));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin \u2014 the access token stops working immediately",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{bffUrl}}/v1/home"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                  "pm.test('error code is SESSION_REVOKED', () => {",
+                  "  const b = pm.response.json();",
+                  "  pm.expect(b.success).to.eql(false);",
+                  "  pm.expect(b.error.code).to.eql('SESSION_REVOKED');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "description": "Route administration on the BFF (internal, service token required; in the dev profile the evaluator client may call it). Every change is audited in bff_db.route_config_audit and reaches all BFF instances immediately."
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Mints a short-lived service token (HS256) as the \"evaluator\" client, so internal APIs can be",
+          "// called directly. The audience is the service the request goes to. Dev profile only.",
+          "(function () {",
+          "  const CryptoJS = require('crypto-js');",
+          "  const b64url = (words) => CryptoJS.enc.Base64.stringify(words).replace(/=+$/, '').replace(/\\+/g, '-').replace(/\\//g, '_');",
+          "  const enc = (obj) => b64url(CryptoJS.enc.Utf8.parse(JSON.stringify(obj)));",
+          "  const url = pm.variables.replaceIn(pm.request.url.toString());",
+          "  const aud = url.startsWith(pm.variables.get('authUrl')) ? 'auth-service'",
+          "    : url.startsWith(pm.variables.get('customerUrl')) ? 'customer-service'",
+          "    : url.startsWith(pm.variables.get('kycUrl')) ? 'kyc-service' : 'bff';",
+          "  const now = Math.floor(Date.now() / 1000);",
+          "  const sign = (secret, audience) => {",
+          "    const unsigned = enc({ alg: 'HS256', typ: 'JWT' }) + '.' + enc({ iss: 'evaluator', aud: audience, iat: now, exp: now + 60, jti: pm.variables.replaceIn('{{$guid}}') });",
+          "    return unsigned + '.' + b64url(CryptoJS.HmacSHA256(unsigned, secret));",
+          "  };",
+          "  const secret = pm.variables.get('evaluatorSecret');",
+          "  pm.variables.set('serviceToken', sign(secret, aud));",
+          "  pm.variables.set('forgedServiceToken', sign('not-the-real-secret-but-32-bytes-long!!', aud));",
+          "  pm.variables.set('wrongAudienceServiceToken', sign(secret, aud === 'kyc-service' ? 'auth-service' : 'kyc-service'));",
+          "})();"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Every BFF response uses the same envelope.",
+          "if (pm.request.url.toString().indexOf('/v1/') >= 0 && (pm.response.headers.get('Content-Type') || '').indexOf('json') >= 0) {",
+          "  pm.test('response uses the standard envelope', () => {",
+          "    const b = pm.response.json();",
+          "    pm.expect(b).to.have.property('success');",
+          "    pm.expect(b).to.have.property('meta');",
+          "    pm.expect(b.meta.requestId).to.be.a('string');",
+          "  });",
+          "}"
+        ]
+      }
+    }
+  ]
+}
