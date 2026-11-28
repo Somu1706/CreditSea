@@ -1,0 +1,96 @@
+# BFF. Every credential and secret comes from the environment (see .env.example).
+spring:
+  application:
+    name: bff
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/bff_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8
+    username: ${BFF_DB_USER}
+    password: ${BFF_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 10
+      connection-timeout: 3000
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    # Downstream base URLs are seeded into bff_db.downstream_services from the environment,
+    # so no service address is hard-coded in code or SQL.
+    placeholders:
+      auth_service_url: ${AUTH_SERVICE_URL:http://localhost:8081}
+      customer_service_url: ${CUSTOMER_SERVICE_URL:http://localhost:8082}
+      kyc_service_url: ${KYC_SERVICE_URL:http://localhost:8083}
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      username: ${BFF_REDIS_USER:bff}
+      password: ${BFF_REDIS_PASSWORD}
+      timeout: 500ms
+
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+  error:
+    include-stacktrace: never
+    include-message: never
+    whitelabel:
+      enabled: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+      group:
+        readiness:
+          include: readinessState,db,redis      # ready only when its own dependencies answer
+
+logging:
+  structured:
+    format:
+      console: com.creditsea.lending.commons.logging.MaskingJsonLogFormatter
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    url: /openapi/public-api.yaml   # curated contract for the public API (routes are dynamic)
+  api-docs:
+    path: /v3/api-docs               # needed by Swagger UI for its own settings (swagger-config)
+  packages-to-scan: com.creditsea.lending.bff.openapi   # nothing there: the generated doc stays empty
+
+platform:
+  web:
+    problem-handler:
+      enabled: false                 # the BFF answers with its own response envelope
+  service-auth:
+    service-name: bff
+    secret: ${SVC_SECRET_BFF}
+    deny-unmatched: false            # public routes are resolved dynamically by the gateway
+    protected-paths:
+      - /internal/**                 # route administration
+    public-paths:
+      - /actuator/health
+      - /actuator/health/**
+      - /actuator/info
+      - /swagger-ui.html
+      - /swagger-ui/**
+      - /openapi/**
+      - /v3/api-docs/**
+
+bff:
+  auth-service-url: ${AUTH_SERVICE_URL:http://localhost:8081}
+  customer-service-url: ${CUSTOMER_SERVICE_URL:http://localhost:8082}
+  route-refresh-interval: 5s        # fingerprint check: SQL edits go live within this interval
+  route-snapshot-ttl: 10m           # bff:routes:snapshot
+  session-cache-ttl: 60s            # bff:session:<sid> (also capped by token expiry)
+  customer-context-ttl: 30s         # bff:ctx:user:<userId>
+  jwks-cache-ttl: 1h                # bff:jwks
+  trust-forwarded-for: ${BFF_TRUST_FORWARDED_FOR:false}
+  max-body-size: 1MB

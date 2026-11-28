@@ -1,0 +1,520 @@
+openapi: 3.1.0
+info:
+  title: CreditSea Lending Platform — Public API (BFF)
+  version: 1.0.0
+  description: |
+    The only API exposed to clients. Every path below is a row in `bff_db.routes`; the BFF has no
+    per-endpoint code, so this document describes the **seeded** configuration. Routes added at
+    runtime (for example `GET /v1/kyc/history` via `scripts/sql/add-kyc-history-route.sql`) work
+    without a restart.
+
+    **Envelope.** Every response, success or error, has the same shape:
+    `{ success, data, error: { code, message, details[], context }, meta: { requestId, timestamp, route, warnings[] } }`.
+    Clients should branch on `error.code`, never on `message`.
+
+    **Correlation.** Send `X-Request-Id` to choose the correlation id; otherwise one is generated.
+    It is returned in the `X-Request-Id` header and in `meta.requestId`, and appears in every service's logs.
+
+    **Sign-in flow.** `POST /v1/auth/otp/send` → read the OTP (dev: mock SMS provider,
+    `GET http://localhost:8091/dev/messages/latest?mobile=…`) → `POST /v1/auth/otp/verify` → use
+    `Authorization: Bearer <accessToken>`.
+servers:
+  - url: http://localhost:8080
+    description: Local Docker Compose stack
+tags:
+  - name: Auth
+  - name: Customer
+  - name: KYC
+  - name: Aggregates
+
+paths:
+  /v1/auth/otp/send:
+    post:
+      tags: [Auth]
+      summary: Send a login OTP
+      description: |
+        Sends a 6-digit OTP valid for 5 minutes. Resends to the same number are refused for 30 s.
+        Rate limits: 3 per mobile and 100 per IP per 10 minutes. After two challenges exhausted
+        with wrong OTPs within an hour the mobile is locked for 30 minutes.
+      operationId: sendOtp
+      parameters: [ { $ref: '#/components/parameters/RequestId' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mobile]
+              properties:
+                mobile: { type: string, example: '9876543210', description: '10-digit Indian mobile; +91 / 91 / 0 prefixes and spaces accepted' }
+      responses:
+        '200':
+          description: OTP sent
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data:
+                        type: object
+                        properties:
+                          challengeId: { type: string, format: uuid }
+                          authType: { type: string, example: MOBILE_OTP }
+                          destination: { type: string, example: XXXXXX3210 }
+                          expiresInSeconds: { type: integer, example: 300 }
+                          resendAfterSeconds: { type: integer, example: 30 }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '423': { $ref: '#/components/responses/Error', description: 'ACCOUNT_LOCKED (context.retryAfterSeconds)' }
+        '429': { $ref: '#/components/responses/RateLimited', description: 'RATE_LIMITED / OTP_COOLDOWN' }
+        '502': { $ref: '#/components/responses/Error', description: 'SMS_DELIVERY_FAILED' }
+
+  /v1/auth/otp/verify:
+    post:
+      tags: [Auth]
+      summary: Verify the OTP and sign in
+      description: |
+        Three attempts per challenge. Returns an RS256 access token (15 min) and a rotating
+        refresh token (30 days). `newUser` is true the first time this mobile signs in.
+      operationId: verifyOtp
+      parameters: [ { $ref: '#/components/parameters/RequestId' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mobile, challengeId, otp]
+              properties:
+                mobile: { type: string, example: '9876543210' }
+                challengeId: { type: string, format: uuid }
+                otp: { type: string, pattern: '^[0-9]{6}$', example: '123456' }
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data: { $ref: '#/components/schemas/Tokens' }
+        '400': { $ref: '#/components/responses/Error', description: 'OTP_INVALID (context.attemptsRemaining) / OTP_EXPIRED / OTP_NOT_ACTIVE' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '423': { $ref: '#/components/responses/Error', description: 'OTP_ATTEMPTS_EXHAUSTED / ACCOUNT_LOCKED' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /v1/auth/token/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate the refresh token
+      description: Each refresh token works once. Presenting a used one revokes the whole session (theft detection).
+      operationId: refreshToken
+      parameters: [ { $ref: '#/components/parameters/RequestId' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        '200':
+          description: New token pair
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data: { $ref: '#/components/schemas/Tokens' }
+        '401': { $ref: '#/components/responses/Error', description: 'REFRESH_TOKEN_INVALID / REFRESH_TOKEN_REUSED' }
+
+  /v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Sign out
+      operationId: logout
+      security: [ { bearer: [] } ]
+      parameters: [ { $ref: '#/components/parameters/RequestId' } ]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                allSessions: { type: boolean, default: false, description: 'Sign out on every device' }
+      responses:
+        '200':
+          description: Session(s) revoked; the access token stops working immediately
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data:
+                        type: object
+                        properties:
+                          sessionsRevoked: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /v1/customers/register:
+    post:
+      tags: [Customer]
+      summary: Register as a borrower
+      description: |
+        One borrower profile per user; PAN must be unique. Age 18–65.
+        Send `Idempotency-Key` so a retried request returns the original result instead of failing.
+      operationId: registerCustomer
+      security: [ { bearer: [] } ]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: Idempotency-Key
+          in: header
+          schema: { type: string, maxLength: 64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterCustomer' }
+      responses:
+        '201':
+          description: Registered; status REGISTERED
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data: { $ref: '#/components/schemas/Customer' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '409': { $ref: '#/components/responses/Error', description: 'CUSTOMER_ALREADY_EXISTS / PAN_ALREADY_REGISTERED / IDEMPOTENCY_REQUEST_IN_PROGRESS' }
+        '422': { $ref: '#/components/responses/ValidationError', description: 'VALIDATION_FAILED / IDEMPOTENCY_KEY_REUSED' }
+
+  /v1/customers/me:
+    get:
+      tags: [Customer]
+      summary: My borrower profile
+      description: PAN and mobile are masked. The `ETag` header is required for updates.
+      operationId: getMyProfile
+      security: [ { bearer: [] } ]
+      parameters: [ { $ref: '#/components/parameters/RequestId' } ]
+      responses:
+        '200':
+          description: Profile
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data: { $ref: '#/components/schemas/Customer' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Error', description: 'CUSTOMER_NOT_REGISTERED' }
+    patch:
+      tags: [Customer]
+      summary: Update my profile
+      description: |
+        Partial update; only fields present change. Requires `If-Match` with the ETag from the last
+        read (stale → 412). Name, date of birth and PAN are locked once KYC has started
+        (`FIELD_LOCKED`). Changing the address keeps the previous one in history.
+      operationId: updateMyProfile
+      security: [ { bearer: [] } ]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: If-Match
+          in: header
+          required: true
+          schema: { type: string, example: '"3"' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateCustomer' }
+      responses:
+        '200':
+          description: Updated profile
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data: { $ref: '#/components/schemas/Customer' }
+        '409': { $ref: '#/components/responses/Error', description: 'PAN_ALREADY_REGISTERED' }
+        '412': { $ref: '#/components/responses/Error', description: 'VERSION_CONFLICT (stale ETag)' }
+        '422': { $ref: '#/components/responses/ValidationError', description: 'VALIDATION_FAILED / FIELD_LOCKED' }
+        '428': { $ref: '#/components/responses/Error', description: 'PRECONDITION_REQUIRED (If-Match missing)' }
+
+  /v1/customers/me/addresses:
+    get:
+      tags: [Customer]
+      summary: All my addresses (seeded DISABLED)
+      description: Present in configuration but disabled, to demonstrate `ROUTE_DISABLED`. Enable it with the admin API.
+      operationId: listMyAddresses
+      security: [ { bearer: [] } ]
+      responses:
+        '503': { $ref: '#/components/responses/Error', description: 'ROUTE_DISABLED' }
+
+  /v1/kyc/ckyc/initiate:
+    post:
+      tags: [KYC]
+      summary: Start CKYC verification
+      description: |
+        Asynchronous: returns 202 with a request id immediately; poll `GET /v1/kyc/status`.
+        Allowed when the customer is REGISTERED or KYC_REJECTED; 5 attempts per customer per hour.
+        The workflow searches the CERSAI registry, downloads the record, matches name (≥ 0.85) and
+        date of birth (exact), then verifies or rejects. Provider timeouts are retried with backoff.
+      operationId: initiateCkyc
+      security: [ { bearer: [] } ]
+      parameters: [ { $ref: '#/components/parameters/RequestId' } ]
+      responses:
+        '202':
+          description: Accepted; customer moves to KYC_PENDING
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data:
+                        type: object
+                        properties:
+                          kycRequestId: { type: string, format: uuid }
+                          kycType: { type: string, example: CKYC }
+                          status: { type: string, example: PENDING }
+                          attemptNo: { type: integer }
+                          createdAt: { type: string, format: date-time }
+        '409': { $ref: '#/components/responses/Error', description: 'CUSTOMER_STATUS_NOT_ALLOWED / KYC_IN_PROGRESS / KYC_ALREADY_VERIFIED' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /v1/kyc/status:
+    get:
+      tags: [KYC]
+      summary: My KYC status
+      description: The effective result plus the latest attempt with its steps and match scores.
+      operationId: getKycStatus
+      security: [ { bearer: [] } ]
+      parameters: [ { $ref: '#/components/parameters/RequestId' } ]
+      responses:
+        '200':
+          description: Status
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data: { $ref: '#/components/schemas/KycStatus' }
+        '404': { $ref: '#/components/responses/Error', description: 'KYC_NOT_STARTED' }
+
+  /v1/home:
+    get:
+      tags: [Aggregates]
+      summary: Home screen (profile + KYC in one call)
+      description: |
+        Calls Customer and KYC in parallel. The profile is required; KYC is optional, so if KYC is
+        down the response is still 200 with `data.kyc = null` and `meta.warnings = ["kyc_unavailable"]`.
+      operationId: getHome
+      security: [ { bearer: [] } ]
+      parameters: [ { $ref: '#/components/parameters/RequestId' } ]
+      responses:
+        '200':
+          description: Aggregated view
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data:
+                        type: object
+                        properties:
+                          profile: { $ref: '#/components/schemas/Customer' }
+                          kyc:
+                            oneOf: [ { $ref: '#/components/schemas/KycStatus' }, { type: 'null' } ]
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      schema: { type: string, maxLength: 64 }
+
+  headers:
+    ETag:
+      description: Version of the profile, for `If-Match`
+      schema: { type: string, example: '"3"' }
+
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Envelope' }
+    ValidationError:
+      description: VALIDATION_FAILED (422) — `error.details` lists each field and its problem
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Envelope' }
+    Unauthenticated:
+      description: UNAUTHENTICATED / TOKEN_EXPIRED / SESSION_REVOKED
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Envelope' }
+    RateLimited:
+      description: RATE_LIMITED
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Envelope' }
+
+  schemas:
+    Envelope:
+      type: object
+      required: [success, meta]
+      properties:
+        success: { type: boolean }
+        data: { description: 'Present on success' }
+        error:
+          type: object
+          properties:
+            code: { type: string, example: VALIDATION_FAILED }
+            message: { type: string }
+            details:
+              type: array
+              items:
+                type: object
+                properties:
+                  field: { type: string }
+                  message: { type: string }
+            context: { type: object, additionalProperties: true }
+        meta:
+          type: object
+          properties:
+            requestId: { type: string }
+            timestamp: { type: string, format: date-time }
+            route: { type: string, example: customer.me.get }
+            warnings: { type: array, items: { type: string } }
+
+    Tokens:
+      type: object
+      properties:
+        accessToken: { type: string }
+        tokenType: { type: string, example: Bearer }
+        expiresIn: { type: integer, example: 900 }
+        refreshToken: { type: string }
+        refreshExpiresIn: { type: integer, example: 2592000 }
+        userId: { type: string, format: uuid }
+        sessionId: { type: string, format: uuid }
+        newUser: { type: boolean }
+
+    Address:
+      type: object
+      required: [line1, city, state, pincode]
+      properties:
+        line1: { type: string, maxLength: 200 }
+        line2: { type: string, maxLength: 200 }
+        city: { type: string, maxLength: 100 }
+        district: { type: string, maxLength: 100 }
+        state: { type: string, maxLength: 100 }
+        pincode: { type: string, pattern: '^[1-9][0-9]{5}$' }
+
+    RegisterCustomer:
+      type: object
+      required: [fullName, dateOfBirth, gender, email, pan, currentAddress]
+      properties:
+        fullName: { type: string, example: Rahul Kumar Sharma }
+        dateOfBirth: { type: string, format: date, example: '1990-05-15', description: 'Age 18–65' }
+        gender: { type: string, enum: [MALE, FEMALE, OTHER] }
+        email: { type: string, format: email }
+        pan:
+          type: string
+          example: ABCPS1234K
+          description: |
+            AAAAA9999A, 4th character a valid holder type. In the local mock registry the 6th
+            character selects the outcome: 1 found, 2 not found, 3 name mismatch, 4 DOB mismatch,
+            5 timeout, 6 transient failure, 7 provider error.
+        currentAddress: { $ref: '#/components/schemas/Address' }
+
+    UpdateCustomer:
+      type: object
+      properties:
+        fullName: { type: string }
+        dateOfBirth: { type: string, format: date }
+        gender: { type: string, enum: [MALE, FEMALE, OTHER] }
+        email: { type: string, format: email }
+        pan: { type: string }
+        currentAddress: { $ref: '#/components/schemas/Address' }
+
+    Customer:
+      type: object
+      properties:
+        customerId: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        fullName: { type: string }
+        dateOfBirth: { type: string, format: date }
+        gender: { type: string }
+        email: { type: string }
+        pan: { type: string, example: XXXXX1234X, description: masked }
+        mobile: { type: string, example: XXXXXX3210, description: masked }
+        status: { type: string, enum: [REGISTERED, KYC_PENDING, KYC_VERIFIED, KYC_REJECTED] }
+        kycVerifiedAt: { type: string, format: date-time }
+        addresses: { type: array, items: { type: object } }
+        version: { type: integer }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    KycStatus:
+      type: object
+      properties:
+        customerId: { type: string, format: uuid }
+        effectiveStatus: { type: string, enum: [PENDING, IN_PROGRESS, VERIFIED, REJECTED, FAILED] }
+        effectiveRequestId: { type: string, format: uuid }
+        latest:
+          type: object
+          properties:
+            kycRequestId: { type: string }
+            kycType: { type: string }
+            attemptNo: { type: integer }
+            status: { type: string }
+            decisionReason: { type: string, example: NAME_MISMATCH }
+            referenceNumber: { type: string, description: 'CKYC number (masked)' }
+            steps:
+              type: array
+              items:
+                type: object
+                properties:
+                  name: { type: string, example: SEARCH }
+                  status: { type: string }
+                  attempts: { type: integer }
+                  durationMs: { type: integer }
+                  errorCode: { type: string }
+            matchScores:
+              type: array
+              items:
+                type: object
+                properties:
+                  attribute: { type: string, example: NAME }
+                  algorithm: { type: string, example: TOKEN_SET_JARO_WINKLER }
+                  score: { type: number }
+                  threshold: { type: number }
+                  passed: { type: boolean }

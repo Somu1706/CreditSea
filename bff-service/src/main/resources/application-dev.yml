@@ -1,0 +1,7 @@
+# Development / evaluation profile. The Postman "evaluator" client may use the route admin API.
+# Never enable this profile in production.
+platform:
+  service-auth:
+    trusted-callers:
+      evaluator: ${SVC_SECRET_EVALUATOR}
+    superusers: evaluator
