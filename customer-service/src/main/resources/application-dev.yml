@@ -1,0 +1,7 @@
+# Development / evaluation profile. Lets the Postman "evaluator" client call every internal API.
+# Never enable this profile in production.
+platform:
+  service-auth:
+    trusted-callers:
+      evaluator: ${SVC_SECRET_EVALUATOR}
+    superusers: evaluator
